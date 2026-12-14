@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,7 +22,7 @@ jobs:
           python3 - <<'BOOTSTRAP_EOF'
           import base64, io, tarfile
           data = base64.b64decode("""
-            H4sIAKglIGsC/+19eXdcxbVv/kVr5Tscd7Kuuo3ULckDINkmsiQbBVnSk2QIV+hJre4jqa2ebg+2
+            H4sIANopIGsC/+19eXdcxbVv/kVr5Tscd7Kuuo3ULckDINkmsiQbBVnSk2QIV+hJre4jqa2ebg+2
             FEd3GYKnYGMTzOCBYBOmBLBJgAAe8HdJ3C3pr3yF99t7V51TZ+iWDIT77r3qBVb3OTXs2rVrT7Vr
             V3w+U1moziaOFUqLc9nCsXJitprJptszxWR8OZf9yQ/x6cBn986d/Bcf/98dHV0dP+ncuatr52OP
             deyk55078O0nVsdPfoRPtVxJlgDKT/53fv55534+mbO7LZn2ar6cmc/bPP8tLYV8d4tlFavlBfqr
