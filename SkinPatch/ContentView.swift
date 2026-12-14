@@ -26,61 +26,101 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// 用 UIKit 以「模态」方式直接弹出系统文件选择器。
-/// 关键：UIDocumentPickerViewController 必须被 present（模态）而不是塞进 SwiftUI 的 sheet 当子视图，
-/// 否则点「打开」时它的 dismiss/回调会走错，表现为没反应或跳回上级目录。
-final class DocumentPickerPresenter: NSObject, ObservableObject, UIDocumentPickerDelegate {
+/// 用 UIKit 以「模态」方式直接弹出系统文件选择器，并把关键回调日志回传给界面。
+/// - 选文件夹：必须用 `forOpeningContentTypes: [.folder]`（系统限制，仅支持原地访问）
+/// - 多选文件 / ZIP：使用 `asCopy: true`，系统直接把选中文件拷贝到 App 沙盒，绕开自签/重签环境下原地安全作用域授权失败的问题
+final class DocumentPickerPresenter: NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     enum Kind { case folder, files }
     var onPick: (([URL]) -> Void)?
+    var onLog: ((String) -> Void)?
+    private var didFinish = false
 
     func presentPicker(_ kind: Kind) {
         DispatchQueue.main.async {
+            self.didFinish = false
+            let kindLabel = (kind == .folder) ? "文件夹" : "文件/ZIP(asCopy)"
+            let bundleId = Bundle.main.bundleIdentifier ?? "?"
+            let iosVer = UIDevice.current.systemVersion
             guard let top = Self.topViewController() else {
-                self.callBack([])
+                self.emitLog("[调试] 打开选择器(\(kindLabel))失败：未找到顶层 ViewController | iOS \(iosVer) | \(bundleId)")
+                self.finish([])
                 return
             }
+            self.emitLog("[调试] 准备弹出选择器(\(kindLabel)) | iOS \(iosVer) | \(bundleId) | top=\(type(of: top))")
+
             let picker: UIDocumentPickerViewController
             switch kind {
             case .folder:
-                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
                 picker.allowsMultipleSelection = false
             case .files:
-                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
                 picker.allowsMultipleSelection = true
             }
+            picker.shouldShowFileExtensions = true
             picker.delegate = self
-            // UIDocumentPickerViewController 自己带导航栏，以 .formSheet / .pageSheet 模态弹出
-            picker.modalPresentationStyle = .formSheet
-            top.present(picker, animated: true)
+            picker.presentationController?.delegate = self
+            top.present(picker, animated: true) { [weak self] in
+                self?.emitLog("[调试] 系统选择器界面已弹出(\(kindLabel))")
+            }
         }
     }
 
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap { $0.windows }
-        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let windows = activeScene?.windows ?? scenes.flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { !$0.isHidden }) ?? windows.first
         var top = window?.rootViewController
-        while let p = top?.presentedViewController { top = p }
+        while let p = top?.presentedViewController, !p.isBeingDismissed {
+            top = p
+        }
         return top
     }
 
-    private func callBack(_ urls: [URL]) {
+    private func emitLog(_ msg: String) {
+        let logCb = onLog
+        DispatchQueue.main.async { logCb?(msg) }
+    }
+
+    private func finish(_ urls: [URL]) {
+        guard !didFinish else { return }
+        didFinish = true
         let cb = onPick
         DispatchQueue.main.async { cb?(urls) }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        callBack(urls)
+        emitLog("[调试] didPickDocumentsAt 回调触发：\(urls.count) 项，首项=\(urls.first?.lastPathComponent ?? "无")")
+        if !controller.isBeingDismissed, controller.presentingViewController != nil {
+            controller.dismiss(animated: true)
+        }
+        finish(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        callBack([])
+        emitLog("[调试] documentPickerWasCancelled 回调触发")
+        finish([])
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        emitLog("[调试] 选择器被下拉关闭（presentationControllerDidDismiss）")
+        finish([])
     }
 }
 
 struct AssetItem {
     let rel: String
     let url: URL
+    var isZip: Bool = false
+}
+
+struct AppFolderEntry: Identifiable {
+    let id = UUID()
+    let title: String
+    let url: URL
+    let isZip: Bool
+    let isDirectory: Bool
 }
 
 /// 能被识别的文件名（包内原名 + 中文角色名 + 映射目标），小写。由 base.bds 和默认映射生成。
@@ -219,10 +259,18 @@ private let themeKitKnownNames: Set<String> = [
     "预览图.png"
 ]
 
+private let themeKitImageExts: Set<String> = [
+    "png", "jpg", "jpeg", "webp", "bmp", "gif"
+]
+
 private let themeKitAllowedExts: Set<String> = [
     "png", "jpg", "jpeg", "webp", "bmp", "gif",
     "aiff", "ogg", "ini", "cnd", "pop", "json", "plist", "css", "til", "txt"
 ]
+
+private let appInboxFolderName = "放入素材"
+private let appExportFolderName = "导出成品"
+private let appPlaceholderFileName = "把素材放这里.txt"
 
 /// 和 JS 引擎一致的“去掉重名后缀”规则：26键面板 (1).png / 26键面板副本.png -> 26键面板.png
 private func cleanExportName(_ name: String) -> String {
@@ -246,6 +294,112 @@ private func cleanExportName(_ name: String) -> String {
     return (s.isEmpty ? stem : s) + ext
 }
 
+/// 判断文件名是否命中白名单（支持 jpg/webp/jpeg 等图片自动按 .png 名称匹配）。
+private func isRecognizedAssetName(_ name: String, known: Set<String>) -> Bool {
+    let lower = name.lowercased()
+    if lower == "映射.txt" { return true }
+    let ext = (name as NSString).pathExtension.lowercased()
+    guard themeKitAllowedExts.contains(ext) else { return false }
+    let cleaned = cleanExportName(name).lowercased()
+    if known.contains(cleaned) { return true }
+    if themeKitImageExts.contains(ext), let dot = cleaned.lastIndex(of: ".") {
+        let stem = String(cleaned[..<dot])
+        if known.contains(stem + ".png") { return true }
+    }
+    return false
+}
+
+/// 用 NSFileCoordinator 兜底读取单个文件，兼容 FileProvider / iCloud / 本地目录。
+private func readDataCoordinated(from url: URL) throws -> Data {
+    do {
+        return try Data(contentsOf: url)
+    } catch let directErr {
+        var coordErr: NSError?
+        var readResult: Result<Data, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordErr) { coordinatedURL in
+            readResult = Result { try Data(contentsOf: coordinatedURL) }
+        }
+        if let r = readResult {
+            return try r.get()
+        }
+        if let ce = coordErr {
+            throw ce
+        }
+        throw directErr
+    }
+}
+
+/// 枚举本地或已授权目录中的素材文件（不拷贝整个目录）。
+private func enumerateFolderAssets(_ url: URL, known: Set<String>, maxDepth: Int? = nil) -> (items: [AssetItem], skipped: Int) {
+    let fm = FileManager.default
+    var knownSet = known
+
+    // 文件夹里如果有 映射.txt，把里面的“导出名”也加入可识别名单
+    let mapURL = url.appendingPathComponent("映射.txt")
+    if let data = try? Data(contentsOf: mapURL) {
+        let text = String(data: data, encoding: .utf8) ?? ""
+        for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let s = String(line).trimmingCharacters(in: .whitespaces)
+            if s.isEmpty || s.hasPrefix("#") { continue }
+            let left: String
+            if let r = s.range(of: "=>") { left = String(s[..<r.lowerBound]) }
+            else if let r = s.range(of: "=") { left = String(s[..<r.lowerBound]) }
+            else { continue }
+            let src = left.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\", with: "/")
+            if let last = src.split(separator: "/").last {
+                knownSet.insert(cleanExportName(String(last)).lowercased())
+            }
+        }
+    }
+
+    var items: [AssetItem] = []
+    var skipped = 0
+    var basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
+    while basePath.count > 1 && basePath.hasSuffix("/") {
+        basePath.removeLast()
+    }
+    let options: FileManager.DirectoryEnumerationOptions = (maxDepth == 1)
+        ? [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        : [.skipsHiddenFiles]
+
+    if let en = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: options) {
+        for case let f as URL in en {
+            let vals = try? f.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard vals?.isRegularFile == true else { continue }
+            let full = f.standardizedFileURL.resolvingSymlinksInPath().path
+            guard full.hasPrefix(basePath + "/") else { skipped += 1; continue }
+            let rel = String(full.dropFirst(basePath.count + 1))
+            let name = f.lastPathComponent
+            if name == appPlaceholderFileName { continue }
+            let lower = name.lowercased()
+            if lower == "映射.txt" {
+                items.append(AssetItem(rel: rel, url: f))
+                continue
+            }
+            let ext = f.pathExtension.lowercased()
+            if !themeKitAllowedExts.contains(ext) { skipped += 1; continue }
+            let relLower = rel.lowercased()
+            let isThemePath = relLower.hasPrefix("dark/") || relLower.hasPrefix("light/") || relLower.hasPrefix("skin/")
+            guard isRecognizedAssetName(name, known: knownSet) || isThemePath else { skipped += 1; continue }
+            let size = Int64(vals?.fileSize ?? 0)
+            guard size <= 60 * 1024 * 1024 else { skipped += 1; continue }
+            items.append(AssetItem(rel: rel, url: f))
+        }
+    }
+    return (items, skipped)
+}
+
+/// 创建一次性的沙盒临时目录，用于保存拷贝导入的文件/ZIP。
+private func makePickedTempDir() -> URL {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("ThemeKitPicked", isDirectory: true)
+    try? fm.removeItem(at: root)
+    let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
 struct ContentView: View {
     @StateObject private var patcher = PatcherController()
     @StateObject private var picker = DocumentPickerPresenter()
@@ -254,6 +408,9 @@ struct ContentView: View {
     @State private var assetItems: [AssetItem] = []
     @State private var assetsDisplay = ""
     @State private var scanning = false
+
+    @State private var appFolderCandidates: [AppFolderEntry] = []
+    @State private var showAppFolderPicker = false
 
     @State private var themeName = ""
     @State private var fit = true
@@ -274,42 +431,72 @@ struct ContentView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("① 素材文件夹（作者把整套图导出到这里）")) {
+                Section(header: Text("① 选择素材（三种方式任选其一）")) {
+                    // 方式 1：多选素材文件 / 选素材 ZIP（asCopy: true，绕开原地授权限制）
                     Button {
-                        picker.onPick = { urls in
-                            if let url = urls.first {
-                                handlePickedFolder(url)
-                            } else {
-                                logText = "已取消选择文件夹"
-                            }
-                        }
-                        picker.presentPicker(.folder)
-                    } label: {
-                        HStack {
-                            Text(assetsDisplay.isEmpty ? "选择素材文件夹" : assetsDisplay)
-                            Spacer()
-                            Image(systemName: "folder.badge.plus")
-                        }
-                    }
-                    .disabled(scanning)
-                    Button {
+                        logText = ""
+                        picker.onLog = { msg in appendLog(msg) }
                         picker.onPick = { urls in
                             if !urls.isEmpty {
                                 Task { await handlePickedFiles(urls) }
                             } else {
-                                logText = "已取消选择文件"
+                                appendLog("已取消选择文件")
                             }
                         }
                         picker.presentPicker(.files)
                     } label: {
                         HStack {
-                            Text("备选：直接多选素材文件")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(assetsDisplay.isEmpty ? "选择素材文件或素材 ZIP（推荐）" : assetsDisplay)
+                                Text("支持一次多选图片/音效，或直接选压缩好的素材 .zip")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer()
                             Image(systemName: "doc.on.doc")
                         }
                     }
                     .disabled(scanning)
-                    Text("选文件夹：进到素材文件夹里，点右上角「打开」即可选中该文件夹。\n底包已内置（乐妍底包），不用再选底包；dark / light 两套自动一起更新。文件名用中文角色名或包内原名都认：26键面板.png、顶栏.png、预览图.png、按键音.aiff …")
+
+                    // 方式 2：直接读 App 自己的 Documents 文件夹（完全不依赖系统选择器，全能签最稳）
+                    Button {
+                        scanAppDocumentsFolder()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("从 App 文件夹读取素材（免选择器）")
+                                Text("把素材文件夹或 ZIP 放到「文件 → 我的 iPhone → ThemeKit键盘工具 → 放入素材」")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "tray.and.arrow.down")
+                        }
+                    }
+                    .disabled(scanning)
+
+                    // 方式 3：系统文件夹选择器（带 NSFileCoordinator 与调试日志）
+                    Button {
+                        logText = ""
+                        picker.onLog = { msg in appendLog(msg) }
+                        picker.onPick = { urls in
+                            if let url = urls.first {
+                                handlePickedFolder(url)
+                            } else {
+                                appendLog("已取消选择文件夹")
+                            }
+                        }
+                        picker.presentPicker(.folder)
+                    } label: {
+                        HStack {
+                            Text("选择素材文件夹（系统目录选择）")
+                            Spacer()
+                            Image(systemName: "folder.badge.plus")
+                        }
+                    }
+                    .disabled(scanning)
+
+                    Text("提示：如果使用自签工具导致「选择素材文件夹」点打开无反应，请优先使用前两种方式（选多文件/ZIP，或把素材放进「文件 → 我的 iPhone → ThemeKit键盘工具 → 放入素材」后点读取）。\n底包已内置（乐妍底包），dark / light 两套自动一起更新；支持 26键面板.png、顶栏.png、预览图.png、按键音.aiff 等中文名或原名，jpg/webp 也可自动转 png。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -334,19 +521,23 @@ struct ContentView: View {
                         Button {
                             showShare = true
                         } label: {
-                            Text("分享 / 存储上次生成的 ZIP")
+                            HStack {
+                                Text("分享 / 存储上次生成的 ZIP")
+                                Spacer()
+                                Image(systemName: "square.and.arrow.up")
+                            }
                         }
                     }
                 }
 
-                Section(header: Text("日志")) {
+                Section(header: Text("日志（含调试信息）")) {
                     ScrollView {
-                        Text(logText.isEmpty ? " " : logText)
+                        Text(logText.isEmpty ? "等待选择素材…" : logText)
                             .font(.footnote.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
-                    .frame(minHeight: 140, maxHeight: 240)
+                    .frame(minHeight: 150, maxHeight: 260)
                 }
 
                 Section {
@@ -369,12 +560,26 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             )
             .navigationTitle("ThemeKit键盘工具")
+            .onAppear {
+                prepareAppFolders()
+            }
+            .onOpenURL { url in
+                Task { await handleIncomingURL(url) }
+            }
+            .confirmationDialog("选择要读取的素材来源", isPresented: $showAppFolderPicker, titleVisibility: .visible) {
+                ForEach(appFolderCandidates) { entry in
+                    Button(entry.title) {
+                        Task { await loadAppFolderEntry(entry) }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
             .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .zip, defaultFilename: exportFileName) { result in
                 switch result {
                 case .success(let url):
-                    logText += "\n已导出到：" + url.lastPathComponent
+                    appendLog("已导出到：" + url.lastPathComponent)
                 case .failure(let error):
-                    logText += "\n已留在 App 的「文件 → 我的 iPhone → ThemeKit键盘工具」里（导出面板：" + error.localizedDescription + "）"
+                    appendLog("导出面板未保存（\(error.localizedDescription)），成品已存在「文件 → 我的 iPhone → ThemeKit键盘工具 → \(appExportFolderName)」，也可点上方「分享 / 存储上次生成的 ZIP」。")
                 }
             }
             .sheet(isPresented: $showShare) {
@@ -391,131 +596,264 @@ struct ContentView: View {
                 Text(alertMessage)
             }
         }
+        .navigationViewStyle(.stack)
     }
 
-    // MARK: - 选择素材文件夹 / 素材文件
-    /// 只拿安全作用域 URL，不整目录拷贝（目录可能是 GB 级的备份文件夹）。
-    private func handlePickedFolder(_ url: URL) {
-        // 立刻给反馈，避免用户以为按钮没反应
-        assetsDisplay = url.lastPathComponent + "（正在读取…）"
-        logText = "已选择文件夹：\(url.lastPathComponent)\n正在扫描里面的素材文件…"
+    // MARK: - 日志辅助
+    @MainActor
+    private func appendLog(_ line: String) {
+        if logText.isEmpty {
+            logText = line
+        } else {
+            logText += "\n" + line
+        }
+    }
+
+    // MARK: - 初始化 App 可见目录（我的 iPhone → ThemeKit键盘工具）
+    private func prepareAppFolders() {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let inbox = docs.appendingPathComponent(appInboxFolderName, isDirectory: true)
+        let exports = docs.appendingPathComponent(appExportFolderName, isDirectory: true)
+        try? fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: exports, withIntermediateDirectories: true)
+
+        // 放一个极小的说明文件，确保 iOS「文件 → 我的 iPhone → ThemeKit键盘工具」立刻显示
+        let hintFile = inbox.appendingPathComponent(appPlaceholderFileName)
+        if !fm.fileExists(atPath: hintFile.path) {
+            let hint = "请把画师导出的素材文件夹、图片/音效文件，或素材 .zip 压缩包放到这个文件夹里，然后回到 ThemeKit 点「从 App 文件夹读取素材」。\n"
+            try? hint.write(to: hintFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    // MARK: - 方式 2：扫描 App 自己的 Documents 目录（完全免系统选择器）
+    @MainActor
+    private func scanAppDocumentsFolder() {
+        prepareAppFolders()
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            fail("无法访问 App 文档目录")
+            return
+        }
+        let inbox = docs.appendingPathComponent(appInboxFolderName, isDirectory: true)
+        var candidates: [AppFolderEntry] = []
+
+        // 1. 先检查「放入素材」内的子文件夹、ZIP 和散落素材
+        if let inboxChildren = try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            var hasLooseInInbox = false
+            for child in inboxChildren.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = child.lastPathComponent
+                if name == appPlaceholderFileName { continue }
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if isDir {
+                    candidates.append(AppFolderEntry(title: "放入素材 / \(name)（文件夹）", url: child, isZip: false, isDirectory: true))
+                } else if child.pathExtension.lowercased() == "zip" {
+                    candidates.append(AppFolderEntry(title: "放入素材 / \(name)（ZIP 压缩包）", url: child, isZip: true, isDirectory: false))
+                } else if isRecognizedAssetName(name, known: themeKitKnownNames) {
+                    hasLooseInInbox = true
+                }
+            }
+            if hasLooseInInbox {
+                candidates.insert(AppFolderEntry(title: "放入素材（当前文件夹内的素材）", url: inbox, isZip: false, isDirectory: true), at: 0)
+            }
+        }
+
+        // 2. 再检查 Documents 根目录里用户直接放进来的子文件夹、ZIP 或散落素材（排除「放入素材」「导出成品」）
+        if let docChildren = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            var hasLooseInDocs = false
+            for child in docChildren.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let name = child.lastPathComponent
+                if name == appInboxFolderName || name == appExportFolderName { continue }
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if isDir {
+                    candidates.append(AppFolderEntry(title: "\(name)（文件夹）", url: child, isZip: false, isDirectory: true))
+                } else if child.pathExtension.lowercased() == "zip" {
+                    candidates.append(AppFolderEntry(title: "\(name)（ZIP 压缩包）", url: child, isZip: true, isDirectory: false))
+                } else if isRecognizedAssetName(name, known: themeKitKnownNames) {
+                    hasLooseInDocs = true
+                }
+            }
+            if hasLooseInDocs {
+                candidates.append(AppFolderEntry(title: "ThemeKit键盘工具 根目录散落素材", url: docs, isZip: false, isDirectory: true))
+            }
+        }
+
+        if candidates.isEmpty {
+            logText = "在「文件 → 我的 iPhone → ThemeKit键盘工具 → \(appInboxFolderName)」里还没有素材。\n\n操作方法：\n1. 打开系统「文件」App\n2. 找到你的素材文件夹（或图片 / ZIP），点复制或移动\n3. 粘贴到「我的 iPhone → ThemeKit键盘工具 → \(appInboxFolderName)」\n4. 回到本 App 再点「从 App 文件夹读取素材」即可。"
+            fail("App 文件夹里还没有素材，请先把素材文件夹或 ZIP 放进「文件 → 我的 iPhone → ThemeKit键盘工具 → \(appInboxFolderName)」。")
+            return
+        }
+
+        if candidates.count == 1, let only = candidates.first {
+            Task { await loadAppFolderEntry(only) }
+        } else {
+            appFolderCandidates = candidates
+            showAppFolderPicker = true
+        }
+    }
+
+    @MainActor
+    private func loadAppFolderEntry(_ entry: AppFolderEntry) async {
+        releaseScopedURL()
         scanning = true
-
-        let scoped = url.startAccessingSecurityScopedResource()
-        if let old = scopedURL { old.stopAccessingSecurityScopedResource() }
-        scopedURL = url
-        _ = scoped
         assetItems = []
+        assetsDisplay = entry.url.lastPathComponent + "（正在读取…）"
+        logText = "正在从 App 文件夹读取：\(entry.title)…"
 
-        Task { await scanFolder(url) }
+        if entry.isZip {
+            let sizeBytes = (try? entry.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let mb = String(format: "%.2f", Double(sizeBytes) / 1048576.0)
+            assetItems = [AssetItem(rel: entry.url.lastPathComponent, url: entry.url, isZip: true)]
+            assetsDisplay = entry.url.lastPathComponent + "（ZIP 压缩包）"
+            logText = "已加载素材 ZIP：\(entry.url.lastPathComponent)（\(mb) MB）\n点击下方「生成并导出 ZIP」时会自动解压并匹配素材。"
+            scanning = false
+            return
+        }
+
+        let known = themeKitKnownNames
+        let targetURL = entry.url
+        let isDocsRoot = (targetURL.lastPathComponent == "Documents")
+        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int) in
+            enumerateFolderAssets(targetURL, known: known, maxDepth: isDocsRoot ? 1 : nil)
+        }.value
+
+        assetItems = out.items
+        scanning = false
+        if out.items.isEmpty {
+            assetsDisplay = entry.url.lastPathComponent + "（0 个可用文件）"
+            logText = "读取了「\(entry.title)」，但未找到可识别的皮肤素材（跳过 \(out.skipped) 个无关文件）。\n请确认里面是 26键面板.png、顶栏.png 这类中文名或 26.png、abj.png 这类包内原名。"
+        } else {
+            assetsDisplay = entry.url.lastPathComponent + "（\(out.items.count) 个素材）"
+            logText = "已从 App 文件夹加载：\(entry.title)\n找到 \(out.items.count) 个素材（跳过 \(out.skipped) 个无关文件）。"
+        }
     }
 
-    /// 备选：用户直接多选了若干文件。
+    // MARK: - 方式 1：多选文件 / 选素材 ZIP（asCopy: true）
     @MainActor
     private func handlePickedFiles(_ urls: [URL]) async {
+        releaseScopedURL()
         assetsDisplay = "\(urls.count) 个文件（正在读取…）"
-        logText = "已选择 \(urls.count) 个文件，正在筛选素材…"
+        appendLog("已收到 \(urls.count) 个文件，正在转存并筛选素材…")
         scanning = true
-        if let old = scopedURL { old.stopAccessingSecurityScopedResource() }
-        scopedURL = nil
         assetItems = []
 
         let known = themeKitKnownNames
-        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int) in
+        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int, zipCount: Int, copyErr: Int) in
+            let stagingDir = makePickedTempDir()
             var items: [AssetItem] = []
             var skipped = 0
-            for u in urls {
-                let _ = u.startAccessingSecurityScopedResource()
+            var zipCount = 0
+            var copyErr = 0
+
+            for (idx, u) in urls.enumerated() {
+                let scoped = u.startAccessingSecurityScopedResource()
+                defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+
                 let name = u.lastPathComponent
-                let lower = name.lowercased()
                 let ext = u.pathExtension.lowercased()
-                if lower == "映射.txt" {
-                    items.append(AssetItem(rel: name, url: u))
+                let isZip = (ext == "zip")
+                let accepted = isZip || isRecognizedAssetName(name, known: known)
+                guard accepted else {
+                    skipped += 1
                     continue
                 }
-                guard themeKitAllowedExts.contains(ext) else { skipped += 1; continue }
-                let cleaned = cleanExportName(name).lowercased()
-                guard known.contains(cleaned) else { skipped += 1; continue }
-                items.append(AssetItem(rel: name, url: u))
+
+                let dest = stagingDir.appendingPathComponent("\(idx)_\(name)")
+                do {
+                    let data = try readDataCoordinated(from: u)
+                    try data.write(to: dest, options: .atomic)
+                    items.append(AssetItem(rel: name, url: dest, isZip: isZip))
+                    if isZip { zipCount += 1 }
+                } catch {
+                    copyErr += 1
+                }
             }
-            return (items, skipped)
+            return (items, skipped, zipCount, copyErr)
         }.value
 
         assetItems = out.items
         scanning = false
         if out.items.isEmpty {
             assetsDisplay = "0 个可用文件"
-            logText = "所选文件里没有能识别的皮肤素材（跳过 \(out.skipped) 个）。\n请选 26键面板.png、顶栏.png 这类中文名或 26.png、abj.png 这类包内原名。"
+            appendLog("所选文件里没有能识别的皮肤素材（跳过 \(out.skipped) 个，读取失败 \(out.copyErr) 个）。\n请选 26键面板.png、顶栏.png 这类中文名，或 26.png、abj.png 这类包内原名，或直接选素材 .zip 压缩包。")
+        } else if out.zipCount > 0 && out.items.count == out.zipCount {
+            let names = out.items.map { $0.rel }.joined(separator: "、")
+            assetsDisplay = "\(names)（ZIP 压缩包）"
+            appendLog("已选素材压缩包：\(names)（共 \(out.zipCount) 个，跳过 \(out.skipped) 个）。点击「生成并导出 ZIP」时会自动解压匹配。")
         } else {
             assetsDisplay = "\(out.items.count) 个素材文件（跳过 \(out.skipped) 个）"
-            logText = "已选素材文件：\(out.items.count) 个（跳过 \(out.skipped) 个无关文件）"
+            appendLog("已选素材文件：\(out.items.count) 个（跳过 \(out.skipped) 个无关文件\(out.copyErr > 0 ? "，读取失败 \(out.copyErr) 个" : "")）")
         }
     }
 
-    /// 后台遍历文件夹，只挑能识别的皮肤素材文件（不读取内容、不复制）。
+    // MARK: - 方式 3：系统文件夹选择器（带 NSFileCoordinator）
+    private func releaseScopedURL() {
+        if let old = scopedURL {
+            old.stopAccessingSecurityScopedResource()
+            scopedURL = nil
+        }
+    }
+
+    private func handlePickedFolder(_ url: URL) {
+        releaseScopedURL()
+        assetsDisplay = url.lastPathComponent + "（正在读取…）"
+        appendLog("已选择文件夹：\(url.lastPathComponent)")
+        scanning = true
+
+        let scoped = url.startAccessingSecurityScopedResource()
+        appendLog("[调试] startAccessingSecurityScopedResource = \(scoped)")
+        if scoped {
+            scopedURL = url
+        }
+        assetItems = []
+
+        Task { await scanFolder(url) }
+    }
+
+    /// 后台遍历文件夹，配合 NSFileCoordinator 只挑能识别的皮肤素材文件。
     @MainActor
     private func scanFolder(_ url: URL) async {
         let known = themeKitKnownNames
-        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int) in
-            let fm = FileManager.default
-            var knownSet = known
-
-            // 文件夹里如果有 映射.txt，把里面的“导出名”也加入可识别名单
-            let mapURL = url.appendingPathComponent("映射.txt")
-            if let data = try? Data(contentsOf: mapURL) {
-                let text = String(data: data, encoding: .utf8) ?? ""
-                for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-                    let s = String(line).trimmingCharacters(in: .whitespaces)
-                    if s.isEmpty || s.hasPrefix("#") { continue }
-                    let left: String
-                    if let r = s.range(of: "=>") { left = String(s[..<r.lowerBound]) }
-                    else if let r = s.range(of: "=") { left = String(s[..<r.lowerBound]) }
-                    else { continue }
-                    let src = left.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\", with: "/")
-                    if let last = src.split(separator: "/").last {
-                        knownSet.insert(cleanExportName(String(last)).lowercased())
-                    }
-                }
+        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int, coordMsg: String?) in
+            var coordError: NSError?
+            var result: (items: [AssetItem], skipped: Int)?
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { coordinatedURL in
+                result = enumerateFolderAssets(coordinatedURL, known: known)
             }
-
-            var items: [AssetItem] = []
-            var skipped = 0
-            let basePath = url.standardizedFileURL.resolvingSymlinksInPath().path
-            if let en = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
-                for case let f as URL in en {
-                    let vals = try? f.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                    guard vals?.isRegularFile == true else { continue }
-                    let full = f.standardizedFileURL.resolvingSymlinksInPath().path
-                    guard full.hasPrefix(basePath + "/") else { skipped += 1; continue }
-                    let rel = String(full.dropFirst(basePath.count + 1))
-                    let name = f.lastPathComponent
-                    let lower = name.lowercased()
-                    if lower == "映射.txt" {
-                        items.append(AssetItem(rel: rel, url: f))
-                        continue
-                    }
-                    let ext = f.pathExtension.lowercased()
-                    if !themeKitAllowedExts.contains(ext) { skipped += 1; continue }
-                    let cleaned = cleanExportName(name).lowercased()
-                    let relLower = rel.lowercased()
-                    let isThemePath = relLower.hasPrefix("dark/") || relLower.hasPrefix("light/") || relLower.hasPrefix("skin/")
-                    guard knownSet.contains(cleaned) || isThemePath else { skipped += 1; continue }
-                    let size = Int64(vals?.fileSize ?? 0)
-                    guard size <= 60 * 1024 * 1024 else { skipped += 1; continue }
-                    items.append(AssetItem(rel: rel, url: f))
-                }
+            if let r = result {
+                return (r.items, r.skipped, nil)
             }
-            return (items, skipped)
+            // 协调失败时回退直接枚举并回报错误
+            let fallback = enumerateFolderAssets(url, known: known)
+            return (fallback.items, fallback.skipped, coordError?.localizedDescription)
         }.value
 
+        if let err = out.coordMsg {
+            appendLog("[调试] NSFileCoordinator 提示：\(err)")
+        }
         assetItems = out.items
         scanning = false
         if out.items.isEmpty {
             assetsDisplay = url.lastPathComponent + "（0 个可用文件）"
-            logText = "已选择文件夹：\(url.lastPathComponent)\n但里面没找到能识别的皮肤素材文件（跳过 \(out.skipped) 个无关文件）。\n请确认文件夹里是导出好的图，如 26键面板.png、顶栏.png，或包内原名 26.png、abj.png。"
+            appendLog("文件夹「\(url.lastPathComponent)」里没找到能识别的皮肤素材（跳过 \(out.skipped) 个无关文件）。\n请确认文件夹里是 26键面板.png、顶栏.png 或 26.png、abj.png 等素材。")
         } else {
             assetsDisplay = url.lastPathComponent + "（\(out.items.count) 个素材）"
-            logText = "已选素材文件夹：\(url.lastPathComponent)（找到 \(out.items.count) 个素材，跳过 \(out.skipped) 个无关文件）"
+            appendLog("已选素材文件夹：\(url.lastPathComponent)（找到 \(out.items.count) 个素材，跳过 \(out.skipped) 个无关文件）")
+        }
+    }
+
+    // MARK: - 方式 4：外部 App 共享 /「用 ThemeKit键盘工具 打开」
+    @MainActor
+    private func handleIncomingURL(_ url: URL) async {
+        logText = "收到外部传入：\(url.lastPathComponent)"
+        let scoped = url.startAccessingSecurityScopedResource()
+        let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        if isDir {
+            handlePickedFolder(url)
+        } else {
+            await handlePickedFiles([url])
         }
     }
 
@@ -524,7 +862,7 @@ struct ContentView: View {
     private func generate() async {
         if busy { return }
         guard !assetItems.isEmpty else {
-            fail("请先选择包含素材的文件夹")
+            fail("请先选择素材文件、ZIP 或文件夹")
             return
         }
         busy = true
@@ -543,8 +881,10 @@ struct ContentView: View {
                 var failed: [String] = []
                 for it in items {
                     do {
-                        let d = try Data(contentsOf: it.url)
-                        assets.append(["rel": it.rel, "b64": d.base64EncodedString()])
+                        let d = try readDataCoordinated(from: it.url)
+                        var entry: [String: String] = ["rel": it.rel, "b64": d.base64EncodedString()]
+                        if it.isZip { entry["isZip"] = "1" }
+                        assets.append(entry)
                     } catch {
                         failed.append(it.rel)
                     }
@@ -553,7 +893,7 @@ struct ContentView: View {
             }.value
 
             if payload.assets.isEmpty {
-                throw NSError(domain: "ThemeKit", code: 2, userInfo: [NSLocalizedDescriptionKey: "所有素材文件都读取失败（可能文件在 iCloud 里没下载，或文件夹权限已失效）"])
+                throw NSError(domain: "ThemeKit", code: 2, userInfo: [NSLocalizedDescriptionKey: "所有素材文件都读取失败（可能文件在 iCloud 里未下载，或文件夹权限已失效）"])
             }
 
             let options: [String: Any] = [
@@ -564,7 +904,7 @@ struct ContentView: View {
                 "writeInfo": true
             ]
 
-            logText = "正在替换并打包（图片多时稍等几秒）…"
+            logText = "正在替换并打包（图片多或解压 ZIP 时稍等几秒）…"
             let out = try await patcher.run(baseName: "内置底包", baseData: baseData, assets: payload.assets, options: options)
             logText = out.log + (payload.failed.isEmpty ? "" : "\n[提示] \(payload.failed.count) 个文件读取失败已跳过：" + payload.failed.prefix(3).joined(separator: "、"))
 
@@ -576,10 +916,15 @@ struct ContentView: View {
             if !fileName.lowercased().hasSuffix(".zip") && !fileName.lowercased().hasSuffix(".bds") {
                 fileName += ".zip"
             }
+
+            prepareAppFolders()
             let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let saved = docs.appendingPathComponent(fileName)
+            let exportDir = docs.appendingPathComponent(appExportFolderName, isDirectory: true)
+            try? fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let saved = exportDir.appendingPathComponent(fileName)
             try out.data.write(to: saved, options: .atomic)
             lastOutputURL = saved
+            appendLog("成品已自动保存至：文件 → 我的 iPhone → ThemeKit键盘工具 → \(appExportFolderName) → \(fileName)")
 
             var exportDefault = fileName
             if exportDefault.lowercased().hasSuffix(".zip") {
@@ -611,26 +956,32 @@ struct HelpView: View {
     private let text = """
 ThemeKit键盘工具 · 使用说明
 
-【怎么用】
-1. 作者把整套图（画图软件里导出的全部文件）放进同一个文件夹。
-   文件名用中文角色名或包内原名都可以，例如 26键面板.png、顶栏.png、预览图.png、按键音.aiff。
-   画图软件自动加的后缀（如“26键面板 (1).png”“26键面板副本.png”）会自动去掉。
-2. 打开 ThemeKit，点「选择素材文件夹」，选这个文件夹。
-   （文件夹里其它无关文件会自动跳过，比如整个微信备份文件夹也可以选，只挑能识别的素材。）
-3. 主题名（可选）：填了会写进皮肤包的 Info.txt（显示在输入法里的名字）；不填就不改。
-4. 点「生成并导出 ZIP」，在系统保存面板里选存放位置（如“存储到文件”）。
-   打包完成后也会留一份在“文件 → 我的 iPhone → ThemeKit键盘工具”。
-5. 得到的 ZIP 就是替换好的皮肤包。若百度输入法要 .bds，把后缀改回 .bds 即可。
+【导入素材的 4 种方式】
+1. 选择素材文件或素材 ZIP（推荐）：
+   · 可直接一次多选多张素材图/音效；
+   · 也可在「文件」App 里长按素材文件夹 → 点「压缩」得到 .zip，再在这里选中该 .zip 文件。
+2. 从 App 文件夹读取素材（免系统选择器，最稳）：
+   · 打开系统「文件」App →「我的 iPhone」→「ThemeKit键盘工具」→「放入素材」；
+   · 把整个素材文件夹、散图或素材 ZIP 复制/粘贴进去；
+   · 回到本 App 点「从 App 文件夹读取素材」即可。
+3. 选择素材文件夹（系统目录选择）：
+   · 进到素材文件夹里点右上角「打开」。若自签证书环境下无反应，请改用方式 1 或 2。
+4. 微信 / 文件 App 共享导入：
+   · 把素材压缩成 .zip 后，点「共享」→「用 ThemeKit键盘工具 打开」。
+
+【导出结果】
+· 点「生成并导出 ZIP」后会弹出系统保存面板；
+· 同时会自动保存一份到「文件 → 我的 iPhone → ThemeKit键盘工具 → 导出成品」；
+· 也可以点「分享 / 存储上次生成的 ZIP」直接发微信或存储到文件。
+· 若百度输入法需要 .bds 后缀，把 .zip 改名为 .bds 即可。
 
 【内置底包】
-底包已内置（乐妍底包），不用再选底包。
-包里的 dark / light 两套会同时更新（皮肤包里本来就各有一份），
-所以旧版本里的“全部主题 / dark / light”三个选项已移除——那是选只改深色子包还是只改浅色子包的意思。
+底包已内置（乐妍底包），不用再选底包；包里的 dark / light 两套自动一起更新。
 
 【图片处理】
 · 新图尺寸和底包不一样：自动按底包原尺寸缩放（切片坐标依赖原尺寸）。
 · 导出成 jpg / webp 也可以：自动转成目标 png。
-· 导出后只按文件名替换对应的那一张图：26键面板.png → 26.png，26键按压面板.png → 26a.png，互不影响。
+· 画图软件自动加的后缀（如“26键面板 (1).png”“26键面板副本.png”）会自动去掉。
 · 预览图.png 会同时替换包根 demo.png 和 dark、light 里的 demo.png。
 
 【中文文件名对照表】
@@ -656,7 +1007,7 @@ ThemeKit键盘工具 · 使用说明
 【其他】
 · logo 目录里的图按原名替换：ly1_iphone@3x.png…ly5_iphone@3x.png、pop_input_icons.png、pop_menu_icons.png 等。
 · 素材文件夹里可以放 映射.txt，每行“导出名 => 目标名”（可写多个目标，用逗号分隔），
-  用来处理名字对不上的文件，例如：我的背景.png => gnqj.png
+  例如：我的背景.png => gnqj.png
 · 底包不会改动；每次生成的输出都是新的 ZIP。
 """
 
@@ -676,5 +1027,6 @@ ThemeKit键盘工具 · 使用说明
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 }
