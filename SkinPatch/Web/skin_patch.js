@@ -262,6 +262,58 @@ async function skinPatch(baseName, baseB64, assets, options) {
   var sync = !!options.sync;
   var groups = SP_GROUPS.map(function (g) { return g.map(function (s) { return String(s).toLowerCase(); }); });
 
+  // 支持直接传入素材 .zip 压缩包（例如在“文件”App 里压缩整个素材文件夹后导入）
+  var expandedAssets = [];
+  for (var zi = 0; zi < assets.length; zi++) {
+    var item = assets[zi];
+    var isZipItem = item && (item.isZip === true || item.isZip === '1' || spExt(item.rel || '') === '.zip');
+    if (!isZipItem) {
+      expandedAssets.push(item);
+      continue;
+    }
+    try {
+      var azip = await JSZip.loadAsync(spB64ToBytes(item.b64));
+      var rawEntries = [];
+      var znames = Object.keys(azip.files);
+      for (var zk = 0; zk < znames.length; zk++) {
+        var zn = znames[zk];
+        var ze = azip.files[zn];
+        if (!ze || ze.dir) continue;
+        var norm = zn.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm) continue;
+        var segs = norm.split('/');
+        var skip = false;
+        for (var zs = 0; zs < segs.length; zs++) {
+          if (segs[zs] === '__MACOSX' || segs[zs].charAt(0) === '.') { skip = true; break; }
+        }
+        if (skip) continue;
+        rawEntries.push({ norm: norm, entry: ze });
+      }
+      // 如果压缩包里所有文件都在同一个顶层文件夹下（且不是 dark/light/skin），自动剥离该顶层目录
+      var commonTop = null;
+      if (rawEntries.length > 0) {
+        var firstParts = rawEntries[0].norm.split('/');
+        if (firstParts.length > 1) {
+          var candTop = firstParts[0];
+          var candLow = candTop.toLowerCase();
+          if (!themeNames.has(candLow) && candLow !== 'skin') {
+            var allSame = rawEntries.every(function (re) { return re.norm.indexOf(candTop + '/') === 0; });
+            if (allSame) commonTop = candTop + '/';
+          }
+        }
+      }
+      for (var zr = 0; zr < rawEntries.length; zr++) {
+        var relPath = commonTop ? rawEntries[zr].norm.slice(commonTop.length) : rawEntries[zr].norm;
+        var u8 = await rawEntries[zr].entry.async('uint8array');
+        expandedAssets.push({ rel: relPath, b64: spBytesToB64(u8) });
+      }
+      log.push('已解压素材压缩包：' + item.rel + '（内含 ' + rawEntries.length + ' 个文件）');
+    } catch (zeErr) {
+      warnings.push('解压素材包失败：' + item.rel + '（' + (zeErr && zeErr.message ? zeErr.message : String(zeErr)) + '）');
+    }
+  }
+  assets = expandedAssets;
+
   var mapping = spParseMappingText(SP_DEFAULT_MAPPING_TEXT);
   for (var mi = 0; mi < assets.length; mi++) {
     if (spBase(assets[mi].rel) === '映射.txt') {
@@ -320,6 +372,15 @@ async function skinPatch(baseName, baseB64, assets, options) {
     var specs = null, key;
     for (var i = 0; i < names.length; i++) { if (mapping[names[i]]) { specs = mapping[names[i]]; break; } }
     if (!specs) for (var j = 0; j < bases.length; j++) { if (mapping[bases[j]]) { specs = mapping[bases[j]]; break; } }
+    if (!specs) {
+      for (var j2 = 0; j2 < bases.length; j2++) {
+        var bse = spSplitExt(bases[j2]);
+        if (spIsImgExt(bse[1]) && mapping[bse[0] + '.png']) {
+          specs = mapping[bse[0] + '.png'];
+          break;
+        }
+      }
+    }
     if (specs) {
       var out = {}, wantTop = false;
       for (var s = 0; s < specs.length; s++) {
