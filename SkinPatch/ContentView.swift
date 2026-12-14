@@ -26,62 +26,55 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// 真正的文件夹选择器：直接包 UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)。
-/// 不用 SwiftUI 的 .fileImporter（在部分 iOS 版本上文件夹模式点“打开”会返回上一级、不回调）。
-struct FolderPicker: UIViewControllerRepresentable {
-    var onPick: ([URL]) -> Void
+/// 用 UIKit 以「模态」方式直接弹出系统文件选择器。
+/// 关键：UIDocumentPickerViewController 必须被 present（模态）而不是塞进 SwiftUI 的 sheet 当子视图，
+/// 否则点「打开」时它的 dismiss/回调会走错，表现为没反应或跳回上级目录。
+final class DocumentPickerPresenter: NSObject, ObservableObject, UIDocumentPickerDelegate {
+    enum Kind { case folder, files }
+    var onPick: (([URL]) -> Void)?
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = false
-        return picker
+    func presentPicker(_ kind: Kind) {
+        DispatchQueue.main.async {
+            guard let top = Self.topViewController() else {
+                self.callBack([])
+                return
+            }
+            let picker: UIDocumentPickerViewController
+            switch kind {
+            case .folder:
+                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+                picker.allowsMultipleSelection = false
+            case .files:
+                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+                picker.allowsMultipleSelection = true
+            }
+            picker.delegate = self
+            // UIDocumentPickerViewController 自己带导航栏，以 .formSheet / .pageSheet 模态弹出
+            picker.modalPresentationStyle = .formSheet
+            top.present(picker, animated: true)
+        }
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: ([URL]) -> Void
-        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPick(urls)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onPick([])
-        }
-    }
-}
-
-/// 备选：直接多选素材文件（点“打开”后把选中的文件都当素材处理）。
-struct FilesPicker: UIViewControllerRepresentable {
-    var onPick: ([URL]) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
-        picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = true
-        return picker
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        var top = window?.rootViewController
+        while let p = top?.presentedViewController { top = p }
+        return top
     }
 
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+    private func callBack(_ urls: [URL]) {
+        let cb = onPick
+        DispatchQueue.main.async { cb?(urls) }
+    }
 
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: ([URL]) -> Void
-        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        callBack(urls)
+    }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPick(urls)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onPick([])
-        }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        callBack([])
     }
 }
 
@@ -255,12 +248,11 @@ private func cleanExportName(_ name: String) -> String {
 
 struct ContentView: View {
     @StateObject private var patcher = PatcherController()
+    @StateObject private var picker = DocumentPickerPresenter()
 
     @State private var scopedURL: URL? = nil
     @State private var assetItems: [AssetItem] = []
     @State private var assetsDisplay = ""
-    @State private var showAssetsPicker = false
-    @State private var showFilesPicker = false
     @State private var scanning = false
 
     @State private var themeName = ""
@@ -284,7 +276,14 @@ struct ContentView: View {
             Form {
                 Section(header: Text("① 素材文件夹（作者把整套图导出到这里）")) {
                     Button {
-                        showAssetsPicker = true
+                        picker.onPick = { urls in
+                            if let url = urls.first {
+                                handlePickedFolder(url)
+                            } else {
+                                logText = "已取消选择文件夹"
+                            }
+                        }
+                        picker.presentPicker(.folder)
                     } label: {
                         HStack {
                             Text(assetsDisplay.isEmpty ? "选择素材文件夹" : assetsDisplay)
@@ -294,7 +293,14 @@ struct ContentView: View {
                     }
                     .disabled(scanning)
                     Button {
-                        showFilesPicker = true
+                        picker.onPick = { urls in
+                            if !urls.isEmpty {
+                                Task { await handlePickedFiles(urls) }
+                            } else {
+                                logText = "已取消选择文件"
+                            }
+                        }
+                        picker.presentPicker(.files)
                     } label: {
                         HStack {
                             Text("备选：直接多选素材文件")
@@ -363,22 +369,6 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             )
             .navigationTitle("ThemeKit键盘工具")
-            .sheet(isPresented: $showAssetsPicker) {
-                FolderPicker { urls in
-                    showAssetsPicker = false
-                    if let url = urls.first {
-                        handlePickedFolder(url)
-                    }
-                }
-            }
-            .sheet(isPresented: $showFilesPicker) {
-                FilesPicker { urls in
-                    showFilesPicker = false
-                    if !urls.isEmpty {
-                        Task { await handlePickedFiles(urls) }
-                    }
-                }
-            }
             .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .zip, defaultFilename: exportFileName) { result in
                 switch result {
                 case .success(let url):
