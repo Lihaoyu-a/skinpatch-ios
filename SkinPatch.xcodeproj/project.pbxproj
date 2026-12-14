@@ -11,6 +11,7 @@
 		AA11BB22CC33DD44EE550B02 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F02 /* ContentView.swift */; };
 		AA11BB22CC33DD44EE550B03 /* PatcherWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F03 /* PatcherWebView.swift */; };
 		AA11BB22CC33DD44EE550B04 /* Web in Resources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F04 /* Web */; };
+		AA11BB22CC33DD44EE550B05 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F06 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -19,6 +20,7 @@
 		AA11BB22CC33DD44EE550F03 /* PatcherWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatcherWebView.swift; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550F04 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Web; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550F05 /* SkinPatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkinPatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA11BB22CC33DD44EE550F06 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -46,6 +48,7 @@
 				AA11BB22CC33DD44EE550F01 /* SkinPatchApp.swift */,
 				AA11BB22CC33DD44EE550F02 /* ContentView.swift */,
 				AA11BB22CC33DD44EE550F03 /* PatcherWebView.swift */,
+				AA11BB22CC33DD44EE550F06 /* Assets.xcassets */,
 				AA11BB22CC33DD44EE550F04 /* Web */,
 			);
 			path = SkinPatch;
@@ -118,6 +121,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA11BB22CC33DD44EE550B04 /* Web in Resources */,
+				AA11BB22CC33DD44EE550B05 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -184,11 +188,12 @@
 		AA11BB22CC33DD44EE554003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "皮肤换装";
+				INFOPLIST_KEY_CFBundleDisplayName = "ThemeKit键盘工具";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -210,11 +215,12 @@
 		AA11BB22CC33DD44EE554004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "皮肤换装";
+				INFOPLIST_KEY_CFBundleDisplayName = "ThemeKit键盘工具";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
