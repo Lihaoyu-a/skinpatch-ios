@@ -26,6 +26,65 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
+/// 真正的文件夹选择器：直接包 UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)。
+/// 不用 SwiftUI 的 .fileImporter（在部分 iOS 版本上文件夹模式点“打开”会返回上一级、不回调）。
+struct FolderPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick([])
+        }
+    }
+}
+
+/// 备选：直接多选素材文件（点“打开”后把选中的文件都当素材处理）。
+struct FilesPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick([])
+        }
+    }
+}
+
 struct AssetItem {
     let rel: String
     let url: URL
@@ -201,6 +260,7 @@ struct ContentView: View {
     @State private var assetItems: [AssetItem] = []
     @State private var assetsDisplay = ""
     @State private var showAssetsPicker = false
+    @State private var showFilesPicker = false
     @State private var scanning = false
 
     @State private var themeName = ""
@@ -233,7 +293,17 @@ struct ContentView: View {
                         }
                     }
                     .disabled(scanning)
-                    Text("底包已内置（乐妍底包），不用再选底包；dark / light 两套自动一起更新。文件名用中文角色名或包内原名都认：26键面板.png、顶栏.png、预览图.png、按键音.aiff …")
+                    Button {
+                        showFilesPicker = true
+                    } label: {
+                        HStack {
+                            Text("备选：直接多选素材文件")
+                            Spacer()
+                            Image(systemName: "doc.on.doc")
+                        }
+                    }
+                    .disabled(scanning)
+                    Text("选文件夹：进到素材文件夹里，点右上角「打开」即可选中该文件夹。\n底包已内置（乐妍底包），不用再选底包；dark / light 两套自动一起更新。文件名用中文角色名或包内原名都认：26键面板.png、顶栏.png、预览图.png、按键音.aiff …")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -293,8 +363,21 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             )
             .navigationTitle("ThemeKit键盘工具")
-            .fileImporter(isPresented: $showAssetsPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-                handleAssetsPick(result)
+            .sheet(isPresented: $showAssetsPicker) {
+                FolderPicker { urls in
+                    showAssetsPicker = false
+                    if let url = urls.first {
+                        handlePickedFolder(url)
+                    }
+                }
+            }
+            .sheet(isPresented: $showFilesPicker) {
+                FilesPicker { urls in
+                    showFilesPicker = false
+                    if !urls.isEmpty {
+                        handlePickedFiles(urls)
+                    }
+                }
             }
             .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .zip, defaultFilename: exportFileName) { result in
                 switch result {
@@ -320,28 +403,62 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 选择素材文件夹
+    // MARK: - 选择素材文件夹 / 素材文件
     /// 只拿安全作用域 URL，不整目录拷贝（目录可能是 GB 级的备份文件夹）。
-    private func handleAssetsPick(_ result: Result<[URL], Error>) {
-        do {
-            guard let url = try result.get().first else { return }
-            // 立刻给反馈，避免用户以为按钮没反应
-            assetsDisplay = url.lastPathComponent + "（正在读取…）"
-            logText = "已选择文件夹：\(url.lastPathComponent)\n正在扫描里面的素材文件…"
-            scanning = true
+    private func handlePickedFolder(_ url: URL) {
+        // 立刻给反馈，避免用户以为按钮没反应
+        assetsDisplay = url.lastPathComponent + "（正在读取…）"
+        logText = "已选择文件夹：\(url.lastPathComponent)\n正在扫描里面的素材文件…"
+        scanning = true
 
-            let scoped = url.startAccessingSecurityScopedResource()
-            if let old = scopedURL { old.stopAccessingSecurityScopedResource() }
-            scopedURL = url
-            _ = scoped
+        let scoped = url.startAccessingSecurityScopedResource()
+        if let old = scopedURL { old.stopAccessingSecurityScopedResource() }
+        scopedURL = url
+        _ = scoped
+        assetItems = []
 
-            let oldItems = assetItems
-            _ = oldItems
-            assetItems = []
+        Task { await scanFolder(url) }
+    }
 
-            Task { await scanFolder(url) }
-        } catch {
-            fail(error)
+    /// 备选：用户直接多选了若干文件。
+    @MainActor
+    private func handlePickedFiles(_ urls: [URL]) {
+        assetsDisplay = "\(urls.count) 个文件（正在读取…）"
+        logText = "已选择 \(urls.count) 个文件，正在筛选素材…"
+        scanning = true
+        if let old = scopedURL { old.stopAccessingSecurityScopedResource() }
+        scopedURL = nil
+        assetItems = []
+
+        let known = themeKitKnownNames
+        let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int) in
+            var items: [AssetItem] = []
+            var skipped = 0
+            for u in urls {
+                let _ = u.startAccessingSecurityScopedResource()
+                let name = u.lastPathComponent
+                let lower = name.lowercased()
+                let ext = u.pathExtension.lowercased()
+                if lower == "映射.txt" {
+                    items.append(AssetItem(rel: name, url: u))
+                    continue
+                }
+                guard themeKitAllowedExts.contains(ext) else { skipped += 1; continue }
+                let cleaned = cleanExportName(name).lowercased()
+                guard known.contains(cleaned) else { skipped += 1; continue }
+                items.append(AssetItem(rel: name, url: u))
+            }
+            return (items, skipped)
+        }.value
+
+        assetItems = out.items
+        scanning = false
+        if out.items.isEmpty {
+            assetsDisplay = "0 个可用文件"
+            logText = "所选文件里没有能识别的皮肤素材（跳过 \(out.skipped) 个）。\n请选 26键面板.png、顶栏.png 这类中文名或 26.png、abj.png 这类包内原名。"
+        } else {
+            assetsDisplay = "\(out.items.count) 个素材文件（跳过 \(out.skipped) 个）"
+            logText = "已选素材文件：\(out.items.count) 个（跳过 \(out.skipped) 个无关文件）"
         }
     }
 
