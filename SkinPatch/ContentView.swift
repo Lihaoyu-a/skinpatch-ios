@@ -375,7 +375,7 @@ struct ContentView: View {
                 FilesPicker { urls in
                     showFilesPicker = false
                     if !urls.isEmpty {
-                        handlePickedFiles(urls)
+                        Task { await handlePickedFiles(urls) }
                     }
                 }
             }
@@ -422,7 +422,7 @@ struct ContentView: View {
 
     /// 备选：用户直接多选了若干文件。
     @MainActor
-    private func handlePickedFiles(_ urls: [URL]) {
+    private func handlePickedFiles(_ urls: [URL]) async {
         assetsDisplay = "\(urls.count) 个文件（正在读取…）"
         logText = "已选择 \(urls.count) 个文件，正在筛选素材…"
         scanning = true
