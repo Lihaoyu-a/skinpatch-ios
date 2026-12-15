@@ -21,7 +21,11 @@ struct ZipDocument: FileDocument {
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {
+            pop.permittedArrowDirections = []
+        }
+        return vc
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
@@ -422,20 +426,17 @@ struct ContentView: View {
     @State private var showAlertFlag = false
     @State private var showHelp = false
 
-    @State private var exportDocument: ZipDocument? = nil
-    @State private var exportFileName = ""
-    @State private var showExporter = false
     @State private var lastOutputURL: URL? = nil
     @State private var showShare = false
 
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("① 选择素材（三种方式任选其一）")) {
-                    // 方式 1：多选素材文件 / 选素材 ZIP（asCopy: true，绕开原地授权限制）
+                Section(header: Text("① 选择素材（两种方式任选其一）")) {
+                    // 方式 1：多选素材文件 / 选素材 ZIP（asCopy: true，直接拷入沙盒）
                     Button {
                         logText = ""
-                        picker.onLog = { msg in appendLog(msg) }
+                        picker.onLog = nil
                         picker.onPick = { urls in
                             if !urls.isEmpty {
                                 Task { await handlePickedFiles(urls) }
@@ -448,7 +449,7 @@ struct ContentView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(assetsDisplay.isEmpty ? "选择素材文件或素材 ZIP（推荐）" : assetsDisplay)
-                                Text("支持一次多选图片/音效，或直接选压缩好的素材 .zip")
+                                Text("可一次多选图片/音效，或在「文件」里把素材文件夹压缩成 .zip 后选它")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -458,13 +459,13 @@ struct ContentView: View {
                     }
                     .disabled(scanning)
 
-                    // 方式 2：直接读 App 自己的 Documents 文件夹（完全不依赖系统选择器，全能签最稳）
+                    // 方式 2：直接读 App 自己的 Documents 文件夹（整文件夹免压缩）
                     Button {
                         scanAppDocumentsFolder()
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("从 App 文件夹读取素材（免选择器）")
+                                Text("从 App 文件夹读取整套素材")
                                 Text("把素材文件夹或 ZIP 放到「文件 → 我的 iPhone → ThemeKit键盘工具 → 放入素材」")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
@@ -475,28 +476,7 @@ struct ContentView: View {
                     }
                     .disabled(scanning)
 
-                    // 方式 3：系统文件夹选择器（带 NSFileCoordinator 与调试日志）
-                    Button {
-                        logText = ""
-                        picker.onLog = { msg in appendLog(msg) }
-                        picker.onPick = { urls in
-                            if let url = urls.first {
-                                handlePickedFolder(url)
-                            } else {
-                                appendLog("已取消选择文件夹")
-                            }
-                        }
-                        picker.presentPicker(.folder)
-                    } label: {
-                        HStack {
-                            Text("选择素材文件夹（系统目录选择）")
-                            Spacer()
-                            Image(systemName: "folder.badge.plus")
-                        }
-                    }
-                    .disabled(scanning)
-
-                    Text("提示：如果使用自签工具导致「选择素材文件夹」点打开无反应，请优先使用前两种方式（选多文件/ZIP，或把素材放进「文件 → 我的 iPhone → ThemeKit键盘工具 → 放入素材」后点读取）。\n底包已内置（乐妍底包），dark / light 两套自动一起更新；支持 26键面板.png、顶栏.png、预览图.png、按键音.aiff 等中文名或原名，jpg/webp 也可自动转 png。")
+                    Text("底包已内置（乐妍底包），dark / light 两套自动一起更新。\n支持 26键面板.png、顶栏.png、预览图.png、按键音.aiff 等中文名或包内原名，jpg/webp 自动转 png；也支持在微信或「文件」中把素材 .zip 共享到 ThemeKit 打开。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -530,7 +510,7 @@ struct ContentView: View {
                     }
                 }
 
-                Section(header: Text("日志（含调试信息）")) {
+                Section(header: Text("日志")) {
                     ScrollView {
                         Text(logText.isEmpty ? "等待选择素材…" : logText)
                             .font(.footnote.monospaced())
@@ -549,6 +529,9 @@ struct ContentView: View {
                             Spacer()
                             Image(systemName: "questionmark.circle")
                         }
+                    }
+                    .sheet(isPresented: $showHelp) {
+                        HelpView()
                     }
                 }
             }
@@ -574,21 +557,10 @@ struct ContentView: View {
                 }
                 Button("取消", role: .cancel) {}
             }
-            .fileExporter(isPresented: $showExporter, document: exportDocument, contentType: .zip, defaultFilename: exportFileName) { result in
-                switch result {
-                case .success(let url):
-                    appendLog("已导出到：" + url.lastPathComponent)
-                case .failure(let error):
-                    appendLog("导出面板未保存（\(error.localizedDescription)），成品已存在「文件 → 我的 iPhone → ThemeKit键盘工具 → \(appExportFolderName)」，也可点上方「分享 / 存储上次生成的 ZIP」。")
-                }
-            }
             .sheet(isPresented: $showShare) {
                 if let url = lastOutputURL {
                     ShareSheet(items: [url])
                 }
-            }
-            .sheet(isPresented: $showHelp) {
-                HelpView()
             }
             .alert("提示", isPresented: $showAlertFlag) {
                 Button("好", role: .cancel) {}
@@ -926,13 +898,8 @@ struct ContentView: View {
             lastOutputURL = saved
             appendLog("成品已自动保存至：文件 → 我的 iPhone → ThemeKit键盘工具 → \(appExportFolderName) → \(fileName)")
 
-            var exportDefault = fileName
-            if exportDefault.lowercased().hasSuffix(".zip") {
-                exportDefault = String(exportDefault.dropLast(4))
-            }
-            exportFileName = exportDefault
-            exportDocument = ZipDocument(data: out.data)
-            showExporter = true
+            // 使用系统分享/存储面板（支持“存储到文件”和发微信，自签环境下比 fileExporter 更稳）
+            showShare = true
         } catch {
             logText = "出错：" + error.localizedDescription
             fail("打包失败：" + error.localizedDescription)
@@ -956,23 +923,20 @@ struct HelpView: View {
     private let text = """
 ThemeKit键盘工具 · 使用说明
 
-【导入素材的 4 种方式】
+【导入素材的 3 种方式】
 1. 选择素材文件或素材 ZIP（推荐）：
    · 可直接一次多选多张素材图/音效；
    · 也可在「文件」App 里长按素材文件夹 → 点「压缩」得到 .zip，再在这里选中该 .zip 文件。
-2. 从 App 文件夹读取素材（免系统选择器，最稳）：
+2. 从 App 文件夹读取整套素材（免压缩）：
    · 打开系统「文件」App →「我的 iPhone」→「ThemeKit键盘工具」→「放入素材」；
    · 把整个素材文件夹、散图或素材 ZIP 复制/粘贴进去；
-   · 回到本 App 点「从 App 文件夹读取素材」即可。
-3. 选择素材文件夹（系统目录选择）：
-   · 进到素材文件夹里点右上角「打开」。若自签证书环境下无反应，请改用方式 1 或 2。
-4. 微信 / 文件 App 共享导入：
+   · 回到本 App 点「从 App 文件夹读取整套素材」即可。
+3. 微信 / 文件 App 共享导入：
    · 把素材压缩成 .zip 后，点「共享」→「用 ThemeKit键盘工具 打开」。
 
 【导出结果】
-· 点「生成并导出 ZIP」后会弹出系统保存面板；
+· 点「生成并导出 ZIP」后会弹出系统分享面板，点「存储到“文件”」即可存到任意位置，也可直接发给微信好友；
 · 同时会自动保存一份到「文件 → 我的 iPhone → ThemeKit键盘工具 → 导出成品」；
-· 也可以点「分享 / 存储上次生成的 ZIP」直接发微信或存储到文件。
 · 若百度输入法需要 .bds 后缀，把 .zip 改名为 .bds 即可。
 
 【内置底包】
