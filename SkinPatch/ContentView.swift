@@ -487,11 +487,11 @@ struct ContentView: View {
                 }
 
                 Section(header: Text("③ 导出")) {
-                    TextField("输出文件名（.zip）", text: $outName)
+                    TextField("输出文件名（默认 .bdi）", text: $outName)
                     Button {
                         Task { await generate() }
                     } label: {
-                        Text(busy ? "正在打包…" : "生成并导出 ZIP")
+                        Text(busy ? "正在打包…" : "生成并导出皮肤包（.bdi）")
                             .bold()
                             .frame(maxWidth: .infinity)
                     }
@@ -502,7 +502,7 @@ struct ContentView: View {
                             showShare = true
                         } label: {
                             HStack {
-                                Text("分享 / 存储上次生成的 ZIP")
+                                Text("分享 / 存储上次生成的皮肤包")
                                 Spacer()
                                 Image(systemName: "square.and.arrow.up")
                             }
@@ -883,10 +883,11 @@ struct ContentView: View {
             var fileName = outName.trimmingCharacters(in: .whitespacesAndNewlines)
             if fileName.isEmpty {
                 let base = themeName.trimmingCharacters(in: .whitespacesAndNewlines)
-                fileName = (base.isEmpty ? "ThemeKit主题" : base) + ".zip"
+                fileName = (base.isEmpty ? "ThemeKit主题" : base) + ".bdi"
             }
-            if !fileName.lowercased().hasSuffix(".zip") && !fileName.lowercased().hasSuffix(".bds") {
-                fileName += ".zip"
+            let lowerName = fileName.lowercased()
+            if !lowerName.hasSuffix(".bdi") && !lowerName.hasSuffix(".zip") && !lowerName.hasSuffix(".bds") {
+                fileName += ".bdi"
             }
 
             prepareAppFolders()
@@ -935,12 +936,12 @@ ThemeKit键盘工具 · 使用说明
    · 把素材压缩成 .zip 后，点「共享」→「用 ThemeKit键盘工具 打开」。
 
 【导出结果】
-· 点「生成并导出 ZIP」后会弹出系统分享面板，点「存储到“文件”」即可存到任意位置，也可直接发给微信好友；
-· 同时会自动保存一份到「文件 → 我的 iPhone → ThemeKit键盘工具 → 导出成品」；
-· 若百度输入法需要 .bds 后缀，把 .zip 改名为 .bds 即可。
+· 默认直接导出苹果百度输入法原生 .bdi 皮肤包（内置 iOS 原版底包，保留 .aiff 音效与 skin/dark/skin 目录结构）；
+· 点「生成并导出皮肤包（.bdi）」后会弹出系统分享面板，可直接用百度输入法打开、点「存储到“文件”」或发给微信好友；
+· 同时会自动保存一份到「文件 → 我的 iPhone → ThemeKit键盘工具 → 导出成品」。
 
 【内置底包】
-底包已内置（乐妍底包），不用再选底包；包里的 dark / light 两套自动一起更新。
+底包已内置（苹果原版乐妍底包 .bdi），不用再选底包；包里的 dark / light 两套自动一起更新。
 
 【图片处理】
 · 新图尺寸和底包不一样：自动按底包原尺寸缩放（切片坐标依赖原尺寸）。
