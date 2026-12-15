@@ -4,6 +4,11 @@
 'use strict';
 
 var SP_IMG_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'];
+var SP_DUP_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.aiff', '.ogg', '.ini', '.cnd', '.pop', '.json', '.plist', '.css', '.til', '.txt'];
+var SP_THEME_ALIASES = {
+  'dark': 'dark', '暗黑': 'dark', '暗黑模式': 'dark', '深色': 'dark', '深色模式': 'dark', '夜间': 'dark', '夜间模式': 'dark', '黑夜': 'dark',
+  'light': 'light', '日间': 'light', '日间模式': 'light', '浅色': 'light', '浅色模式': 'light', '白天': 'light', '亮色': 'light'
+};
 var SP_GROUPS = [
   ['26', '26a', '26y', '26ya'],
   ['9', '9a'],
@@ -83,24 +88,56 @@ function spCleanExportName(rel) {
   var parts = rel.replace(/\\/g, '/').split('/');
   var b = parts[parts.length - 1];
   var se = spSplitExt(b), stem = se[0].trim(), ext = se[1];
-  stem = stem.replace(/\s*[\(（]\s*\d+\s*[\)）]\s*$/, '');
-  stem = stem.replace(/\s+copy\s*$/i, '');
-  stem = stem.replace(/\s*副本\s*$/, '');
+  var extL = ext.toLowerCase();
+  // 循环去掉重名后缀以及 iPhone 常见的双扩展名（如 26.png.PNG、26 (1).png.PNG）
+  for (var pass = 0; pass < 4; pass++) {
+    var prev = stem;
+    stem = stem.replace(/\s*[\(（]\s*\d+\s*[\)）]\s*$/, '');
+    stem = stem.replace(/\s+copy\s*$/i, '');
+    stem = stem.replace(/\s*副本\s*$/, '');
+    stem = stem.trim();
+    if (SP_DUP_EXTS.indexOf(extL) >= 0) {
+      var sub = spSplitExt(stem);
+      if (sub[0] && SP_DUP_EXTS.indexOf(sub[1].toLowerCase()) >= 0) {
+        stem = sub[0].trim();
+      }
+    }
+    if (stem === prev) break;
+  }
   stem = stem.trim() || se[0];
   parts[parts.length - 1] = stem + ext;
   return parts.join('/');
 }
 
+function spMapThemeAlias(seg, themeNames) {
+  if (!seg) return null;
+  var low = seg.toLowerCase();
+  if (themeNames.has(seg)) return seg;
+  if (themeNames.has(low)) return low;
+  var mapped = SP_THEME_ALIASES[low] || SP_THEME_ALIASES[seg];
+  if (mapped && themeNames.has(mapped)) return mapped;
+  return null;
+}
+
 function spSplitThemePrefix(rel, themeNames) {
   var parts = rel.replace(/\\/g, '/').split('/').filter(function (p) { return p && p !== '.' && p !== '..'; });
   var theme = null;
-  if (parts.length && themeNames.has(parts[0])) theme = parts.shift();
-  if (parts.length && parts[0] === 'skin') {
-    parts.shift();
-    if (parts.length && themeNames.has(parts[0]) && theme === null) theme = parts.shift();
-    if (parts.length && parts[0] === 'skin') parts.shift();
+  if (parts.length) {
+    var m0 = spMapThemeAlias(parts[0], themeNames);
+    if (m0) { theme = m0; parts.shift(); }
   }
-  if (parts.length && themeNames.has(parts[0]) && theme === null) theme = parts.shift();
+  if (parts.length && parts[0].toLowerCase() === 'skin') {
+    parts.shift();
+    if (parts.length && theme === null) {
+      var m1 = spMapThemeAlias(parts[0], themeNames);
+      if (m1) { theme = m1; parts.shift(); }
+    }
+    if (parts.length && parts[0].toLowerCase() === 'skin') parts.shift();
+  }
+  if (parts.length && theme === null) {
+    var m2 = spMapThemeAlias(parts[0], themeNames);
+    if (m2) { theme = m2; parts.shift(); }
+  }
   return [theme, parts.join('/')];
 }
 
@@ -309,12 +346,20 @@ async function skinPatch(baseName, baseB64, assets, options) {
   var groups = SP_GROUPS.map(function (g) { return g.map(function (s) { return String(s).toLowerCase(); }); });
 
   // 支持直接传入素材 .zip 压缩包（例如在“文件”App 里压缩整个素材文件夹后导入）
+  // 如果某一项带 themeHint（如 'dark' 或 'light'），展开后自动加上对应主题前缀（不覆盖已显式指定主题的文件）
+  function applyThemeHint(relPath, hint) {
+    if (!hint) return relPath;
+    var sp = spSplitThemePrefix(relPath, themeNames);
+    if (sp[0]) return relPath;
+    return hint + '/' + relPath;
+  }
   var expandedAssets = [];
   for (var zi = 0; zi < assets.length; zi++) {
     var item = assets[zi];
+    var itemHint = (item && item.themeHint) ? String(item.themeHint) : '';
     var isZipItem = item && (item.isZip === true || item.isZip === '1' || spExt(item.rel || '') === '.zip');
     if (!isZipItem) {
-      expandedAssets.push(item);
+      expandedAssets.push({ rel: applyThemeHint(item.rel, itemHint), b64: item.b64, _order: itemHint === 'dark' ? 1 : 0 });
       continue;
     }
     try {
@@ -335,23 +380,23 @@ async function skinPatch(baseName, baseB64, assets, options) {
         if (skip) continue;
         rawEntries.push({ norm: norm, entry: ze });
       }
-      // 如果压缩包里所有文件都在同一个外层文件夹下（可剥离多层，但遇到 dark/light/skin 停止），自动剥离外壳目录
+      // 如果压缩包里所有文件都在同一个外层文件夹下（可剥离多层，遇到 dark/light/暗黑/日间/skin 停止），自动剥离外壳目录
       var stripped = rawEntries.map(function (re) { return { norm: re.norm, entry: re.entry }; });
       while (stripped.length > 0) {
         var firstParts = stripped[0].norm.split('/');
         if (firstParts.length <= 1) break;
         var candTop = firstParts[0];
         var candLow = candTop.toLowerCase();
-        if (themeNames.has(candLow) || candLow === 'skin') break;
+        if (spMapThemeAlias(candTop, themeNames) || candLow === 'skin') break;
         var allSame = stripped.every(function (re) { return re.norm.indexOf(candTop + '/') === 0; });
         if (!allSame) break;
         stripped = stripped.map(function (re) { return { norm: re.norm.slice(candTop.length + 1), entry: re.entry }; });
       }
       for (var zr = 0; zr < stripped.length; zr++) {
         var u8 = await stripped[zr].entry.async('uint8array');
-        expandedAssets.push({ rel: stripped[zr].norm, b64: spBytesToB64(u8) });
+        expandedAssets.push({ rel: applyThemeHint(stripped[zr].norm, itemHint), b64: spBytesToB64(u8), _order: itemHint === 'dark' ? 1 : 0 });
       }
-      log.push('已解压素材压缩包：' + item.rel + '（内含 ' + stripped.length + ' 个文件）');
+      log.push('已解压素材压缩包' + (itemHint ? '（' + (itemHint === 'dark' ? '暗黑' : '日间') + '）' : '') + '：' + item.rel + '（内含 ' + stripped.length + ' 个文件）');
     } catch (zeErr) {
       warnings.push('解压素材包失败：' + item.rel + '（' + (zeErr && zeErr.message ? zeErr.message : String(zeErr)) + '）');
     }
@@ -396,9 +441,9 @@ async function skinPatch(baseName, baseB64, assets, options) {
     return Object.keys(out).sort();
   }
   function keyOf(tg) { return tg.theme + '/' + tg.inner; }
-  function targetsForSpec(spec, useSync) {
+  function targetsForSpec(spec, useSync, fallbackHint) {
     var sp = spSplitThemePrefix(spec, themeNames);
-    var hint = sp[0], inner = sp[1];
+    var hint = sp[0] || fallbackHint || null, inner = sp[1];
     var map = {};
     targetThemes(hint).forEach(function (theme) {
       spMatchInner(theme, inner).forEach(function (found) {
@@ -410,12 +455,17 @@ async function skinPatch(baseName, baseB64, assets, options) {
   }
   function resolveAsset(rel, useSync) {
     var cleaned = spCleanExportName(rel);
+    var relHint = spSplitThemePrefix(cleaned, themeNames)[0];
     var names = [rel, cleaned];
     var bases = names.map(spBase);
     var pkgDemo = allThemesSelected() ? pkg.topDemo : null;
-    var specs = null, key;
+    var specs = null;
     for (var i = 0; i < names.length; i++) { if (mapping[names[i]]) { specs = mapping[names[i]]; break; } }
-    if (!specs) for (var j = 0; j < bases.length; j++) { if (mapping[bases[j]]) { specs = mapping[bases[j]]; break; } }
+    if (!specs) for (var j = 0; j < bases.length; j++) {
+      if (mapping[bases[j]]) { specs = mapping[bases[j]]; break; }
+      var bLow = bases[j].toLowerCase();
+      if (mapping[bLow]) { specs = mapping[bLow]; break; }
+    }
     if (!specs) {
       for (var j2 = 0; j2 < bases.length; j2++) {
         var bse = spSplitExt(bases[j2]);
@@ -428,7 +478,7 @@ async function skinPatch(baseName, baseB64, assets, options) {
     if (specs) {
       var out = {}, wantTop = false;
       for (var s = 0; s < specs.length; s++) {
-        var ts = targetsForSpec(specs[s], useSync), tgs = ts[0], hint = ts[1];
+        var ts = targetsForSpec(specs[s], useSync, relHint), tgs = ts[0], hint = ts[1];
         for (var t = 0; t < tgs.length; t++) {
           out[keyOf(tgs[t])] = tgs[t];
           if (hint === null && pkgDemo && spBase(tgs[t].inner) === 'demo.png') wantTop = true;
@@ -475,7 +525,11 @@ async function skinPatch(baseName, baseB64, assets, options) {
     if (bl === 'thumbs.db' || bl === 'desktop.ini') return false;
     if (/\.(tmp|part|bak)$/.test(bl) || bl.slice(-1) === '~') return false;
     return true;
-  }).sort(function (a, b) { return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0; });
+  }).sort(function (a, b) {
+    var oa = a._order || 0, ob = b._order || 0;
+    if (oa !== ob) return oa - ob;
+    return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0;
+  });
   if (!entries.length) warnings.push('素材目录里没有文件（可包含 映射.txt）');
 
   // 第一遍：显式给出的目标（不展开同名组）
