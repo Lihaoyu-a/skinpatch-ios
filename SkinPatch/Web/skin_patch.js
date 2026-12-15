@@ -15,6 +15,52 @@ var SP_FORMATS = { '.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.webp': 'WEB
 var SP_DEFAULT_MAPPING_TEXT = "# 默认映射.txt —— 放在本工具目录，配一次长期有效（素材目录里的 映射.txt 优先）\n# 每行一条：导出文件名 => 包内目标（可写多个，用逗号或分号分隔）\n# 目标写文件名、主题内路径或 主题/res/... 都行。以 # 开头的行是注释。\n#\n# ========================= 中文角色名（按你的说明整理） =========================\n# —— 键盘/面板 ——\n26键面板.png => 26.png\n26键按压面板.png => 26a.png\n26键英文面板.png => 26y.png\n26键英文按压面板.png => 26ya.png\n9键面板.png => 9.png\n九宫格面板.png => 9.png\n9键按压面板.png => 9a.png\n九宫格按压面板.png => 9a.png\n123键盘面板.png => 123.png\n数字键盘面板.png => 123.png\n123键盘按压面板.png => 123a.png\n数字键盘按压面板.png => 123a.png\n符号面板.png => axmb.png\n手写.png => shouxie.png\n手写面板.png => shouxie.png\n笔画面板.png => bh.png\n笔画按压面板.png => bha.png\n\n# —— 顶栏 ——\n顶栏.png => abj.png\n顶栏图标.png => dltb.png\n文字.png => qj.png\n\n# —— 按键反馈/漂浮 ——\n按压图标.png => atb.png\n按压弹出图标.png => atb.png\n漂浮物.png => axtb.png\n按压漂浮物.png => axtb.png\n光波.png => aguangbo.png, guangbo.png\n按压光波.png => aguangbo.png, guangbo.png\n\n# —— 预览图（会同时换包根 demo.png 和 dark/light 的 demo.png）——\n预览图.png => demo.png\n\n# —— 音效：苹果 aiff / 安卓 ogg（苹果底包也要把 ogg 一起换掉）——\n苹果按键音.aiff => aj.aiff\n按键音.aiff => aj.aiff\n26键按键音.aiff => aj.aiff\n删除空格键.aiff => ajgn.aiff\n删除键音效.aiff => ajgn.aiff\n回车键.aiff => ajhc.aiff\n回车音效.aiff => ajhc.aiff\n苹果按键音.ogg => aj.ogg\n按键音.ogg => aj.ogg\n26键按键音.ogg => aj.ogg\n删除空格键.ogg => ajgn.ogg\n删除键音效.ogg => ajgn.ogg\n回车键.ogg => ajhc.ogg\n回车音效.ogg => ajhc.ogg\n\n# 也可以直接写包内原名，或用中文名映射到多个目标：\n# 我的前景.png      => qj.png\n# 我的26键.png      => 26.png, 26a.png\n# 我的按键音.ogg    => aj.ogg\n";
 
 /* ---------------- 基础工具 ---------------- */
+function spDecodeZipName(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (e) {
+    try {
+      return new TextDecoder('gb18030').decode(bytes);
+    } catch (e2) {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+  }
+}
+function spFixZipHeaders(u8) {
+  // 修正 JSZip 3.x 默认输出的 ZIP 头（extract_version=10 违反 DEFLATE 规范、缺 UTF-8 标志位、目录属性）
+  // 使输出头与原版 iOS .bdi 完全对齐：文件 (sys=0, ver=20, comp=8, flag=0x0800, ext=0)，目录 (sys=0, ver=10, comp=0, flag=0x0800, ext=0)
+  var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  var len = u8.byteLength;
+  var eocd = -1;
+  var minOff = Math.max(0, len - 65557);
+  for (var p = len - 22; p >= minOff; p--) {
+    if (dv.getUint32(p, true) === 0x06054b50) { eocd = p; break; }
+  }
+  if (eocd < 0) return u8;
+  var cdCount = dv.getUint16(eocd + 10, true);
+  var cdOffset = dv.getUint32(eocd + 16, true);
+  var pos = cdOffset;
+  for (var i = 0; i < cdCount && pos + 46 <= eocd; i++) {
+    if (dv.getUint32(pos, true) !== 0x02014b50) break;
+    var comp = dv.getUint16(pos + 10, true);
+    var nameLen = dv.getUint16(pos + 28, true);
+    var extraLen = dv.getUint16(pos + 30, true);
+    var commentLen = dv.getUint16(pos + 32, true);
+    var lhOff = dv.getUint32(pos + 42, true);
+    var verNeed = comp === 8 ? 20 : 10;
+    var flag = dv.getUint16(pos + 8, true) | 0x0800;
+    dv.setUint16(pos + 4, 20, true);        // version made by: 20 (DOS/2.0)
+    dv.setUint16(pos + 6, verNeed, true);   // version needed to extract
+    dv.setUint16(pos + 8, flag, true);      // UTF-8 flag
+    dv.setUint32(pos + 38, 0, true);        // external_attr = 0 (与原包.bdi一致)
+    if (lhOff + 30 <= cdOffset && dv.getUint32(lhOff, true) === 0x04034b50) {
+      dv.setUint16(lhOff + 4, verNeed, true);
+      dv.setUint16(lhOff + 6, dv.getUint16(lhOff + 6, true) | 0x0800, true);
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return u8;
+}
 function spB64ToBytes(b64) {
   var bin = atob(b64), n = bin.length, out = new Uint8Array(n);
   for (var i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
@@ -272,7 +318,7 @@ async function skinPatch(baseName, baseB64, assets, options) {
       continue;
     }
     try {
-      var azip = await JSZip.loadAsync(spB64ToBytes(item.b64));
+      var azip = await JSZip.loadAsync(spB64ToBytes(item.b64), { decodeFileName: spDecodeZipName });
       var rawEntries = [];
       var znames = Object.keys(azip.files);
       for (var zk = 0; zk < znames.length; zk++) {
@@ -289,25 +335,23 @@ async function skinPatch(baseName, baseB64, assets, options) {
         if (skip) continue;
         rawEntries.push({ norm: norm, entry: ze });
       }
-      // 如果压缩包里所有文件都在同一个顶层文件夹下（且不是 dark/light/skin），自动剥离该顶层目录
-      var commonTop = null;
-      if (rawEntries.length > 0) {
-        var firstParts = rawEntries[0].norm.split('/');
-        if (firstParts.length > 1) {
-          var candTop = firstParts[0];
-          var candLow = candTop.toLowerCase();
-          if (!themeNames.has(candLow) && candLow !== 'skin') {
-            var allSame = rawEntries.every(function (re) { return re.norm.indexOf(candTop + '/') === 0; });
-            if (allSame) commonTop = candTop + '/';
-          }
-        }
+      // 如果压缩包里所有文件都在同一个外层文件夹下（可剥离多层，但遇到 dark/light/skin 停止），自动剥离外壳目录
+      var stripped = rawEntries.map(function (re) { return { norm: re.norm, entry: re.entry }; });
+      while (stripped.length > 0) {
+        var firstParts = stripped[0].norm.split('/');
+        if (firstParts.length <= 1) break;
+        var candTop = firstParts[0];
+        var candLow = candTop.toLowerCase();
+        if (themeNames.has(candLow) || candLow === 'skin') break;
+        var allSame = stripped.every(function (re) { return re.norm.indexOf(candTop + '/') === 0; });
+        if (!allSame) break;
+        stripped = stripped.map(function (re) { return { norm: re.norm.slice(candTop.length + 1), entry: re.entry }; });
       }
-      for (var zr = 0; zr < rawEntries.length; zr++) {
-        var relPath = commonTop ? rawEntries[zr].norm.slice(commonTop.length) : rawEntries[zr].norm;
-        var u8 = await rawEntries[zr].entry.async('uint8array');
-        expandedAssets.push({ rel: relPath, b64: spBytesToB64(u8) });
+      for (var zr = 0; zr < stripped.length; zr++) {
+        var u8 = await stripped[zr].entry.async('uint8array');
+        expandedAssets.push({ rel: stripped[zr].norm, b64: spBytesToB64(u8) });
       }
-      log.push('已解压素材压缩包：' + item.rel + '（内含 ' + rawEntries.length + ' 个文件）');
+      log.push('已解压素材压缩包：' + item.rel + '（内含 ' + stripped.length + ' 个文件）');
     } catch (zeErr) {
       warnings.push('解压素材包失败：' + item.rel + '（' + (zeErr && zeErr.message ? zeErr.message : String(zeErr)) + '）');
     }
@@ -504,20 +548,25 @@ async function skinPatch(baseName, baseB64, assets, options) {
   for (var ai = 0; ai < actions.length; ai++) log.push('  ' + actions[ai]);
   for (var wi = 0; wi < warnings.length; wi++) log.push('[提示] ' + warnings[wi]);
 
-  // 重新打包（保持原条目顺序与目录条目）
+  // 重新打包（保持原条目顺序、目录条目、原始修改时间，并修正 ZIP 头以完全兼容 iOS 百度输入法 .bdi）
   var zout = new JSZip();
   for (var ni = 0; ni < pkg.names.length; ni++) {
     var nname = pkg.names[ni], orig = pkg.entries[nname];
-    if (orig.dir) { zout.folder(nname); continue; }
+    var dt = (orig && orig.date) ? orig.date : new Date();
+    if (orig.dir) {
+      zout.file(nname, '', { dir: true, date: dt });
+      continue;
+    }
     var data;
     if (Object.prototype.hasOwnProperty.call(replacements, nname)) data = replacements[nname];
     else data = await orig.async('uint8array');
-    zout.file(nname, data, { binary: true });
+    zout.file(nname, data, { binary: true, date: dt, compression: 'DEFLATE', compressionOptions: { level: 6 } });
   }
   var outBytes = await zout.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  outBytes = spFixZipHeaders(outBytes);
   log.push('');
-  log.push('完成：写入 ' + Object.keys(replacements).length + ' 个文件，输出 ZIP ' + outBytes.length + ' 字节');
-  return { ok: true, b64: spBytesToB64(outBytes), log: log.join('\n'), replaced: Object.keys(replacements).length };
+  log.push('完成：写入 ' + Object.keys(replacements).length + ' 个文件，输出皮肤包 ' + outBytes.length + ' 字节');
+  return { ok: true, b64: spBytesToB64(outBytes), log: log.join('\n'), replaced: Object.keys(replacements).length, matched: matched };
 }
 
 window.skinPatch = skinPatch;
