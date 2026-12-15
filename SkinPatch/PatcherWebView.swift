@@ -6,7 +6,7 @@ final class PatcherController: ObservableObject {
     weak var webView: WKWebView?
     @Published var isReady = false
 
-    func run(baseName: String, baseData: Data, assets: [[String: String]], options: [String: Any]) async throws -> (data: Data, log: String) {
+    func run(baseName: String, baseData: Data, assets: [[String: String]], options: [String: Any]) async throws -> (data: Data, log: String, matched: Int) {
         // 先在后台完成 base64 编码，避免阻塞主线程
         let baseB64 = await Task.detached(priority: .userInitiated) {
             baseData.base64EncodedString()
@@ -57,7 +57,7 @@ final class PatcherController: ObservableObject {
         }
 
         // 在后台解析 JSON 与 base64
-        return try await Task.detached(priority: .userInitiated) { () -> (Data, String) in
+        return try await Task.detached(priority: .userInitiated) { () -> (Data, String, Int) in
             guard let s = result as? String,
                   let d = s.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
@@ -69,7 +69,8 @@ final class PatcherController: ObservableObject {
                     userInfo: [NSLocalizedDescriptionKey: "打包结果解析失败"]
                 )
             }
-            return (out, (obj["log"] as? String) ?? "")
+            let matched = (obj["matched"] as? Int) ?? (obj["replaced"] as? Int) ?? 0
+            return (out, (obj["log"] as? String) ?? "", matched)
         }.value
     }
 }

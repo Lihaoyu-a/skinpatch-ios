@@ -117,6 +117,7 @@ struct AssetItem {
     let rel: String
     let url: URL
     var isZip: Bool = false
+    var themeHint: String = ""
 }
 
 struct AppFolderEntry: Identifiable {
@@ -276,7 +277,8 @@ private let appInboxFolderName = "放入素材"
 private let appExportFolderName = "导出成品"
 private let appPlaceholderFileName = "把素材放这里.txt"
 
-/// 和 JS 引擎一致的“去掉重名后缀”规则：26键面板 (1).png / 26键面板副本.png -> 26键面板.png
+/// 和 JS 引擎一致的“去掉重名后缀 + 双扩展名”规则：
+/// 26键面板 (1).png / 26键面板副本.png -> 26键面板.png；26.png.PNG -> 26.PNG
 private func cleanExportName(_ name: String) -> String {
     var stem = name
     var ext = ""
@@ -284,15 +286,28 @@ private func cleanExportName(_ name: String) -> String {
         stem = String(name[..<dot])
         ext = String(name[dot...])
     }
+    let extNoDot = ext.hasPrefix(".") ? String(ext.dropFirst()).lowercased() : ext.lowercased()
     stem = stem.trimmingCharacters(in: .whitespaces)
-    if let r = stem.range(of: #"\s*[\(（]\s*\d+\s*[\)）]\s*$"#, options: .regularExpression) {
-        stem.removeSubrange(r)
-    }
-    if let r = stem.range(of: #"\s+copy\s*$"#, options: [.regularExpression, .caseInsensitive]) {
-        stem.removeSubrange(r)
-    }
-    if let r = stem.range(of: #"\s*副本\s*$"#, options: .regularExpression) {
-        stem.removeSubrange(r)
+    for _ in 0..<4 {
+        let prev = stem
+        if let r = stem.range(of: #"\s*[\(（]\s*\d+\s*[\)）]\s*$"#, options: .regularExpression) {
+            stem.removeSubrange(r)
+        }
+        if let r = stem.range(of: #"\s+copy\s*$"#, options: [.regularExpression, .caseInsensitive]) {
+            stem.removeSubrange(r)
+        }
+        if let r = stem.range(of: #"\s*副本\s*$"#, options: .regularExpression) {
+            stem.removeSubrange(r)
+        }
+        stem = stem.trimmingCharacters(in: .whitespaces)
+        if themeKitAllowedExts.contains(extNoDot),
+           let dot2 = stem.lastIndex(of: "."), dot2 != stem.startIndex {
+            let subExt = String(stem[stem.index(after: dot2)...]).lowercased()
+            if themeKitAllowedExts.contains(subExt) {
+                stem = String(stem[..<dot2]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        if stem == prev { break }
     }
     let s = stem.trimmingCharacters(in: .whitespaces)
     return (s.isEmpty ? stem : s) + ext
@@ -384,7 +399,8 @@ private func enumerateFolderAssets(_ url: URL, known: Set<String>, maxDepth: Int
             let ext = f.pathExtension.lowercased()
             if !themeKitAllowedExts.contains(ext) { skipped += 1; continue }
             let relLower = rel.lowercased()
-            let isThemePath = relLower.hasPrefix("dark/") || relLower.hasPrefix("light/") || relLower.hasPrefix("skin/")
+            let themePrefixes = ["dark/", "light/", "skin/", "暗黑/", "暗黑模式/", "深色/", "深色模式/", "夜间/", "夜间模式/", "黑夜/", "日间/", "日间模式/", "浅色/", "浅色模式/", "白天/", "亮色/"]
+            let isThemePath = themePrefixes.contains(where: { relLower.hasPrefix($0) })
             guard isRecognizedAssetName(name, known: knownSet) || isThemePath else { skipped += 1; continue }
             let size = Int64(vals?.fileSize ?? 0)
             guard size <= 60 * 1024 * 1024 else { skipped += 1; continue }
@@ -394,12 +410,14 @@ private func enumerateFolderAssets(_ url: URL, known: Set<String>, maxDepth: Int
     return (items, skipped)
 }
 
-/// 创建一次性的沙盒临时目录，用于保存拷贝导入的文件/ZIP。
-private func makePickedTempDir() -> URL {
+/// 创建按槽位隔离的沙盒临时目录，用于保存拷贝导入的文件/ZIP（主素材与暗黑素材互不覆盖）。
+private func makePickedTempDir(slot: String) -> URL {
     let fm = FileManager.default
-    let root = fm.temporaryDirectory.appendingPathComponent("ThemeKitPicked", isDirectory: true)
-    try? fm.removeItem(at: root)
-    let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let slotRoot = fm.temporaryDirectory
+        .appendingPathComponent("ThemeKitPicked", isDirectory: true)
+        .appendingPathComponent(slot, isDirectory: true)
+    try? fm.removeItem(at: slotRoot)
+    let dir = slotRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
 }
@@ -411,10 +429,13 @@ struct ContentView: View {
     @State private var scopedURL: URL? = nil
     @State private var assetItems: [AssetItem] = []
     @State private var assetsDisplay = ""
+    @State private var darkAssetItems: [AssetItem] = []
+    @State private var darkAssetsDisplay = ""
     @State private var scanning = false
 
     @State private var appFolderCandidates: [AppFolderEntry] = []
     @State private var showAppFolderPicker = false
+    @State private var appFolderPickingForDark = false
 
     @State private var themeName = ""
     @State private var fit = true
@@ -432,14 +453,14 @@ struct ContentView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("① 选择素材（两种方式任选其一）")) {
+                Section(header: Text("① 主素材（日间 / 通用）")) {
                     // 方式 1：多选素材文件 / 选素材 ZIP（asCopy: true，直接拷入沙盒）
                     Button {
                         logText = ""
                         picker.onLog = nil
                         picker.onPick = { urls in
                             if !urls.isEmpty {
-                                Task { await handlePickedFiles(urls) }
+                                Task { await handlePickedFiles(urls, forDark: false) }
                             } else {
                                 appendLog("已取消选择文件")
                             }
@@ -461,7 +482,7 @@ struct ContentView: View {
 
                     // 方式 2：直接读 App 自己的 Documents 文件夹（整文件夹免压缩）
                     Button {
-                        scanAppDocumentsFolder()
+                        scanAppDocumentsFolder(forDark: false)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -476,17 +497,64 @@ struct ContentView: View {
                     }
                     .disabled(scanning)
 
-                    Text("底包已内置（乐妍底包），dark / light 两套自动一起更新。\n支持 26键面板.png、顶栏.png、预览图.png、按键音.aiff 等中文名或包内原名，jpg/webp 自动转 png；也支持在微信或「文件」中把素材 .zip 共享到 ThemeKit 打开。")
+                    Text("不单独选暗黑素材时，主素材会自动同步到日间 + 暗黑两套；如果素材包/文件夹里本身分了「日间/」「暗黑/」（或 light/、dark/）子目录，也会自动分别对应。\n支持中文名、原名、双后缀（如 26.png.PNG）以及 jpg/webp 自动转 png。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
 
-                Section(header: Text("② 选项")) {
+                Section(header: Text("② 暗黑模式单独素材（可选）")) {
+                    Button {
+                        picker.onLog = nil
+                        picker.onPick = { urls in
+                            if !urls.isEmpty {
+                                Task { await handlePickedFiles(urls, forDark: true) }
+                            } else {
+                                appendLog("已取消选择暗黑模式素材")
+                            }
+                        }
+                        picker.presentPicker(.files)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(darkAssetsDisplay.isEmpty ? "选择暗黑模式文件或 ZIP（可选）" : darkAssetsDisplay)
+                                Text("若暗黑模式用了不同面板图或字体颜色（default.css），在这里单独选")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "moon.stars")
+                        }
+                    }
+                    .disabled(scanning)
+
+                    Button {
+                        scanAppDocumentsFolder(forDark: true)
+                    } label: {
+                        HStack {
+                            Text("从 App 文件夹读取暗黑素材")
+                            Spacer()
+                            Image(systemName: "tray.and.arrow.down")
+                        }
+                    }
+                    .disabled(scanning)
+
+                    if !darkAssetItems.isEmpty {
+                        Button(role: .destructive) {
+                            darkAssetItems = []
+                            darkAssetsDisplay = ""
+                            appendLog("已清除单独的暗黑模式素材（将恢复日间+暗黑同步）")
+                        } label: {
+                            Text("清除暗黑模式素材")
+                        }
+                    }
+                }
+
+                Section(header: Text("③ 选项")) {
                     TextField("主题名（可选，写入皮肤包名称）", text: $themeName)
                     Toggle("按底包尺寸自动缩放图片", isOn: $fit)
                 }
 
-                Section(header: Text("③ 导出")) {
+                Section(header: Text("④ 导出")) {
                     TextField("输出文件名（默认 .bdi）", text: $outName)
                     Button {
                         Task { await generate() }
@@ -495,7 +563,7 @@ struct ContentView: View {
                             .bold()
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(busy || scanning || assetItems.isEmpty)
+                    .disabled(busy || scanning || (assetItems.isEmpty && darkAssetItems.isEmpty))
 
                     if lastOutputURL != nil {
                         Button {
@@ -549,10 +617,10 @@ struct ContentView: View {
             .onOpenURL { url in
                 Task { await handleIncomingURL(url) }
             }
-            .confirmationDialog("选择要读取的素材来源", isPresented: $showAppFolderPicker, titleVisibility: .visible) {
+            .confirmationDialog(appFolderPickingForDark ? "选择暗黑模式素材来源" : "选择要读取的素材来源", isPresented: $showAppFolderPicker, titleVisibility: .visible) {
                 ForEach(appFolderCandidates) { entry in
                     Button(entry.title) {
-                        Task { await loadAppFolderEntry(entry) }
+                        Task { await loadAppFolderEntry(entry, forDark: appFolderPickingForDark) }
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -600,7 +668,8 @@ struct ContentView: View {
 
     // MARK: - 方式 2：扫描 App 自己的 Documents 目录（完全免系统选择器）
     @MainActor
-    private func scanAppDocumentsFolder() {
+    private func scanAppDocumentsFolder(forDark: Bool = false) {
+        appFolderPickingForDark = forDark
         prepareAppFolders()
         let fm = FileManager.default
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
@@ -657,7 +726,7 @@ struct ContentView: View {
         }
 
         if candidates.count == 1, let only = candidates.first {
-            Task { await loadAppFolderEntry(only) }
+            Task { await loadAppFolderEntry(only, forDark: forDark) }
         } else {
             appFolderCandidates = candidates
             showAppFolderPicker = true
@@ -665,19 +734,32 @@ struct ContentView: View {
     }
 
     @MainActor
-    private func loadAppFolderEntry(_ entry: AppFolderEntry) async {
-        releaseScopedURL()
+    private func loadAppFolderEntry(_ entry: AppFolderEntry, forDark: Bool = false) async {
+        let hint = forDark ? "dark" : ""
+        let label = forDark ? "暗黑模式素材" : "主素材"
+        if !forDark { releaseScopedURL() }
         scanning = true
-        assetItems = []
-        assetsDisplay = entry.url.lastPathComponent + "（正在读取…）"
-        logText = "正在从 App 文件夹读取：\(entry.title)…"
+        if forDark {
+            darkAssetItems = []
+            darkAssetsDisplay = entry.url.lastPathComponent + "（正在读取…）"
+        } else {
+            assetItems = []
+            assetsDisplay = entry.url.lastPathComponent + "（正在读取…）"
+        }
+        appendLog("正在从 App 文件夹读取\(label)：\(entry.title)…")
 
         if entry.isZip {
             let sizeBytes = (try? entry.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let mb = String(format: "%.2f", Double(sizeBytes) / 1048576.0)
-            assetItems = [AssetItem(rel: entry.url.lastPathComponent, url: entry.url, isZip: true)]
-            assetsDisplay = entry.url.lastPathComponent + "（ZIP 压缩包）"
-            logText = "已加载素材 ZIP：\(entry.url.lastPathComponent)（\(mb) MB）\n点击下方「生成并导出 ZIP」时会自动解压并匹配素材。"
+            let item = AssetItem(rel: entry.url.lastPathComponent, url: entry.url, isZip: true, themeHint: hint)
+            if forDark {
+                darkAssetItems = [item]
+                darkAssetsDisplay = "暗黑：" + entry.url.lastPathComponent + "（ZIP）"
+            } else {
+                assetItems = [item]
+                assetsDisplay = entry.url.lastPathComponent + "（ZIP 压缩包）"
+            }
+            appendLog("已加载\(label) ZIP：\(entry.url.lastPathComponent)（\(mb) MB）")
             scanning = false
             return
         }
@@ -686,32 +768,54 @@ struct ContentView: View {
         let targetURL = entry.url
         let isDocsRoot = (targetURL.lastPathComponent == "Documents")
         let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int) in
-            enumerateFolderAssets(targetURL, known: known, maxDepth: isDocsRoot ? 1 : nil)
+            let res = enumerateFolderAssets(targetURL, known: known, maxDepth: isDocsRoot ? 1 : nil)
+            let tagged = res.items.map { AssetItem(rel: $0.rel, url: $0.url, isZip: $0.isZip, themeHint: hint) }
+            return (tagged, res.skipped)
         }.value
 
-        assetItems = out.items
+        if forDark {
+            darkAssetItems = out.items
+        } else {
+            assetItems = out.items
+        }
         scanning = false
         if out.items.isEmpty {
-            assetsDisplay = entry.url.lastPathComponent + "（0 个可用文件）"
-            logText = "读取了「\(entry.title)」，但未找到可识别的皮肤素材（跳过 \(out.skipped) 个无关文件）。\n请确认里面是 26键面板.png、顶栏.png 这类中文名或 26.png、abj.png 这类包内原名。"
+            if forDark {
+                darkAssetsDisplay = entry.url.lastPathComponent + "（0 个可用文件）"
+            } else {
+                assetsDisplay = entry.url.lastPathComponent + "（0 个可用文件）"
+            }
+            appendLog("读取了「\(entry.title)」，但未找到可识别的皮肤素材（跳过 \(out.skipped) 个无关文件）。")
         } else {
-            assetsDisplay = entry.url.lastPathComponent + "（\(out.items.count) 个素材）"
-            logText = "已从 App 文件夹加载：\(entry.title)\n找到 \(out.items.count) 个素材（跳过 \(out.skipped) 个无关文件）。"
+            if forDark {
+                darkAssetsDisplay = "暗黑：" + entry.url.lastPathComponent + "（\(out.items.count) 个素材）"
+            } else {
+                assetsDisplay = entry.url.lastPathComponent + "（\(out.items.count) 个素材）"
+            }
+            appendLog("已从 App 文件夹加载\(label)：\(entry.title)（找到 \(out.items.count) 个素材，跳过 \(out.skipped) 个无关文件）")
         }
     }
 
     // MARK: - 方式 1：多选文件 / 选素材 ZIP（asCopy: true）
     @MainActor
-    private func handlePickedFiles(_ urls: [URL]) async {
-        releaseScopedURL()
-        assetsDisplay = "\(urls.count) 个文件（正在读取…）"
-        appendLog("已收到 \(urls.count) 个文件，正在转存并筛选素材…")
+    private func handlePickedFiles(_ urls: [URL], forDark: Bool = false) async {
+        let hint = forDark ? "dark" : ""
+        let slot = forDark ? "dark" : "main"
+        let label = forDark ? "暗黑模式素材" : "主素材"
+        if !forDark { releaseScopedURL() }
+        if forDark {
+            darkAssetsDisplay = "\(urls.count) 个文件（正在读取…）"
+            darkAssetItems = []
+        } else {
+            assetsDisplay = "\(urls.count) 个文件（正在读取…）"
+            assetItems = []
+        }
+        appendLog("已收到 \(urls.count) 个\(label)文件，正在转存并筛选…")
         scanning = true
-        assetItems = []
 
         let known = themeKitKnownNames
         let out = await Task.detached(priority: .userInitiated) { () -> (items: [AssetItem], skipped: Int, zipCount: Int, copyErr: Int) in
-            let stagingDir = makePickedTempDir()
+            let stagingDir = makePickedTempDir(slot: slot)
             var items: [AssetItem] = []
             var skipped = 0
             var zipCount = 0
@@ -734,7 +838,7 @@ struct ContentView: View {
                 do {
                     let data = try readDataCoordinated(from: u)
                     try data.write(to: dest, options: .atomic)
-                    items.append(AssetItem(rel: name, url: dest, isZip: isZip))
+                    items.append(AssetItem(rel: name, url: dest, isZip: isZip, themeHint: hint))
                     if isZip { zipCount += 1 }
                 } catch {
                     copyErr += 1
@@ -743,18 +847,34 @@ struct ContentView: View {
             return (items, skipped, zipCount, copyErr)
         }.value
 
-        assetItems = out.items
+        if forDark {
+            darkAssetItems = out.items
+        } else {
+            assetItems = out.items
+        }
         scanning = false
         if out.items.isEmpty {
-            assetsDisplay = "0 个可用文件"
-            appendLog("所选文件里没有能识别的皮肤素材（跳过 \(out.skipped) 个，读取失败 \(out.copyErr) 个）。\n请选 26键面板.png、顶栏.png 这类中文名，或 26.png、abj.png 这类包内原名，或直接选素材 .zip 压缩包。")
+            if forDark {
+                darkAssetsDisplay = "0 个可用暗黑文件"
+            } else {
+                assetsDisplay = "0 个可用文件"
+            }
+            appendLog("所选\(label)里没有能识别的皮肤素材（跳过 \(out.skipped) 个，读取失败 \(out.copyErr) 个）。\n请选 26键面板.png、顶栏.png 这类中文名，或 26.png、abj.png 这类包内原名，或直接选素材 .zip 压缩包。")
         } else if out.zipCount > 0 && out.items.count == out.zipCount {
             let names = out.items.map { $0.rel }.joined(separator: "、")
-            assetsDisplay = "\(names)（ZIP 压缩包）"
-            appendLog("已选素材压缩包：\(names)（共 \(out.zipCount) 个，跳过 \(out.skipped) 个）。点击「生成并导出 ZIP」时会自动解压匹配。")
+            if forDark {
+                darkAssetsDisplay = "暗黑：\(names)（ZIP）"
+            } else {
+                assetsDisplay = "\(names)（ZIP 压缩包）"
+            }
+            appendLog("已选\(label)压缩包：\(names)（共 \(out.zipCount) 个，跳过 \(out.skipped) 个）。点击「生成并导出皮肤包（.bdi）」时会自动解压匹配。")
         } else {
-            assetsDisplay = "\(out.items.count) 个素材文件（跳过 \(out.skipped) 个）"
-            appendLog("已选素材文件：\(out.items.count) 个（跳过 \(out.skipped) 个无关文件\(out.copyErr > 0 ? "，读取失败 \(out.copyErr) 个" : "")）")
+            if forDark {
+                darkAssetsDisplay = "暗黑：\(out.items.count) 个素材文件（跳过 \(out.skipped) 个）"
+            } else {
+                assetsDisplay = "\(out.items.count) 个素材文件（跳过 \(out.skipped) 个）"
+            }
+            appendLog("已选\(label)文件：\(out.items.count) 个（跳过 \(out.skipped) 个无关文件\(out.copyErr > 0 ? "，读取失败 \(out.copyErr) 个" : "")）")
         }
     }
 
@@ -833,7 +953,7 @@ struct ContentView: View {
     @MainActor
     private func generate() async {
         if busy { return }
-        guard !assetItems.isEmpty else {
+        guard !assetItems.isEmpty || !darkAssetItems.isEmpty else {
             fail("请先选择素材文件、ZIP 或文件夹")
             return
         }
@@ -847,7 +967,7 @@ struct ContentView: View {
             }
             let baseData = try Data(contentsOf: webDir.appendingPathComponent("base.bds"))
 
-            let items = assetItems
+            let items = assetItems + darkAssetItems
             let payload = await Task.detached(priority: .userInitiated) { () -> (assets: [[String: String]], failed: [String]) in
                 var assets: [[String: String]] = []
                 var failed: [String] = []
@@ -856,6 +976,7 @@ struct ContentView: View {
                         let d = try readDataCoordinated(from: it.url)
                         var entry: [String: String] = ["rel": it.rel, "b64": d.base64EncodedString()]
                         if it.isZip { entry["isZip"] = "1" }
+                        if !it.themeHint.isEmpty { entry["themeHint"] = it.themeHint }
                         assets.append(entry)
                     } catch {
                         failed.append(it.rel)
@@ -879,6 +1000,11 @@ struct ContentView: View {
             logText = "正在替换并打包（图片多或解压 ZIP 时稍等几秒）…"
             let out = try await patcher.run(baseName: "内置底包", baseData: baseData, assets: payload.assets, options: options)
             logText = out.log + (payload.failed.isEmpty ? "" : "\n[提示] \(payload.failed.count) 个文件读取失败已跳过：" + payload.failed.prefix(3).joined(separator: "、"))
+
+            if out.matched == 0 {
+                fail("没有一张素材命中底包（0 个匹配），已暂停导出。请查看日志里的「未匹配」文件名提示。")
+                return
+            }
 
             var fileName = outName.trimmingCharacters(in: .whitespacesAndNewlines)
             if fileName.isEmpty {
