@@ -12,6 +12,10 @@
 		AA11BB22CC33DD44EE550B03 /* PatcherWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F03 /* PatcherWebView.swift */; };
 		AA11BB22CC33DD44EE550B04 /* Web in Resources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F04 /* Web */; };
 		AA11BB22CC33DD44EE550B05 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F06 /* Assets.xcassets */; };
+		AA11BB22CC33DD44EE550B06 /* T3Verify.m in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F09 /* T3Verify.m */; };
+		AA11BB22CC33DD44EE550B07 /* T3VerifyDialog.m in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F0B /* T3VerifyDialog.m */; };
+		AA11BB22CC33DD44EE550B08 /* T3AuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F0D /* T3AuthManager.swift */; };
+		AA11BB22CC33DD44EE550B09 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE550F0E /* Security.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,6 +26,13 @@
 		AA11BB22CC33DD44EE550F05 /* SkinPatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SkinPatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA11BB22CC33DD44EE550F06 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA11BB22CC33DD44EE550F07 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F08 /* T3Verify.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = T3Verify.h; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F09 /* T3Verify.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = T3Verify.m; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F0A /* T3VerifyDialog.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = T3VerifyDialog.h; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F0B /* T3VerifyDialog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = T3VerifyDialog.m; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F0C /* SkinPatch-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SkinPatch-Bridging-Header.h"; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F0D /* T3AuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T3AuthManager.swift; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE550F0E /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -29,6 +40,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA11BB22CC33DD44EE550B09 /* Security.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -49,6 +61,12 @@
 				AA11BB22CC33DD44EE550F01 /* SkinPatchApp.swift */,
 				AA11BB22CC33DD44EE550F02 /* ContentView.swift */,
 				AA11BB22CC33DD44EE550F03 /* PatcherWebView.swift */,
+				AA11BB22CC33DD44EE550F0D /* T3AuthManager.swift */,
+				AA11BB22CC33DD44EE550F0C /* SkinPatch-Bridging-Header.h */,
+				AA11BB22CC33DD44EE550F08 /* T3Verify.h */,
+				AA11BB22CC33DD44EE550F09 /* T3Verify.m */,
+				AA11BB22CC33DD44EE550F0A /* T3VerifyDialog.h */,
+				AA11BB22CC33DD44EE550F0B /* T3VerifyDialog.m */,
 				AA11BB22CC33DD44EE550F06 /* Assets.xcassets */,
 				AA11BB22CC33DD44EE550F07 /* Info.plist */,
 				AA11BB22CC33DD44EE550F04 /* Web */,
@@ -137,6 +155,9 @@
 				AA11BB22CC33DD44EE550B01 /* SkinPatchApp.swift in Sources */,
 				AA11BB22CC33DD44EE550B02 /* ContentView.swift in Sources */,
 				AA11BB22CC33DD44EE550B03 /* PatcherWebView.swift in Sources */,
+				AA11BB22CC33DD44EE550B06 /* T3Verify.m in Sources */,
+				AA11BB22CC33DD44EE550B07 /* T3VerifyDialog.m in Sources */,
+				AA11BB22CC33DD44EE550B08 /* T3AuthManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -149,6 +170,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -172,6 +194,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -209,6 +232,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.skinpatch.tool;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "SkinPatch/SkinPatch-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1";
 			};
@@ -236,6 +260,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.skinpatch.tool;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "SkinPatch/SkinPatch-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1";
 			};
