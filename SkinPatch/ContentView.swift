@@ -425,6 +425,7 @@ private func makePickedTempDir(slot: String) -> URL {
 struct ContentView: View {
     @StateObject private var patcher = PatcherController()
     @StateObject private var picker = DocumentPickerPresenter()
+    @StateObject private var auth = T3AuthManager()
 
     @State private var scopedURL: URL? = nil
     @State private var assetItems: [AssetItem] = []
@@ -563,7 +564,7 @@ struct ContentView: View {
                             .bold()
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(busy || scanning || (assetItems.isEmpty && darkAssetItems.isEmpty))
+                    .disabled(!auth.isAuthorized || busy || scanning || (assetItems.isEmpty && darkAssetItems.isEmpty))
 
                     if lastOutputURL != nil {
                         Button {
@@ -589,6 +590,18 @@ struct ContentView: View {
                 }
 
                 Section {
+                    HStack {
+                        Image(systemName: auth.isAuthorized ? "checkmark.seal.fill" : "lock.shield")
+                            .foregroundColor(auth.isAuthorized ? .green : .orange)
+                        Text(auth.statusNote)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button(auth.isAuthorized ? "更换卡密" : "验证") {
+                            auth.logoutAndReverify()
+                        }
+                        .font(.footnote)
+                    }
                     Button {
                         showHelp = true
                     } label: {
@@ -603,6 +616,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .disabled(!auth.isAuthorized)
             .background(
                 // 隐藏的网页引擎，固定在视图树里（不随列表滚动被回收）
                 PatcherWebView(controller: patcher)
@@ -613,6 +627,7 @@ struct ContentView: View {
             .navigationTitle("ThemeKit键盘工具")
             .onAppear {
                 prepareAppFolders()
+                auth.startIfNeeded()
             }
             .onOpenURL { url in
                 Task { await handleIncomingURL(url) }
@@ -938,6 +953,10 @@ struct ContentView: View {
     // MARK: - 方式 4：外部 App 共享 /「用 ThemeKit键盘工具 打开」
     @MainActor
     private func handleIncomingURL(_ url: URL) async {
+        guard auth.isAuthorized else {
+            appendLog("请先完成授权验证后再导入文件")
+            return
+        }
         logText = "收到外部传入：\(url.lastPathComponent)"
         let scoped = url.startAccessingSecurityScopedResource()
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
@@ -952,6 +971,10 @@ struct ContentView: View {
     // MARK: - 生成并导出 ZIP
     @MainActor
     private func generate() async {
+        guard auth.isAuthorized else {
+            fail("请先完成授权验证")
+            return
+        }
         if busy { return }
         guard !assetItems.isEmpty || !darkAssetItems.isEmpty else {
             fail("请先选择素材文件、ZIP 或文件夹")
